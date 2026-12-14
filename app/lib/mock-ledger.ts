@@ -14,8 +14,9 @@ function matchCapitalization(text: string, example: string) {
 }
 
 export function templateDate(text: string): { date: Date; format: (date: Date) => string } | null {
-  const yearFirst = /^(\d{4})([-/.])(\d{1,2})\2(\d{1,2})$/.exec(text.trim());
-  const dayFirst = /^(\d{1,2})([-/. ])([A-Za-z]{3,9}|\d{1,2})\2(\d{4})$/.exec(text.trim());
+  const dateText = text.trim().replace(/[T ](?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?:\s*[A-Za-z0-9+:/_-]+)?$/, "");
+  const yearFirst = /^(\d{4})([-/.])(\d{1,2})\2(\d{1,2})$/.exec(dateText);
+  const dayFirst = /^(\d{1,2})([-/. ])([A-Za-z]{3,9}|\d{1,2})\2(\d{4})$/.exec(dateText);
   if (!yearFirst && !dayFirst) return null;
   const year = Number(yearFirst?.[1] ?? dayFirst![4]);
   const monthToken = yearFirst?.[3] ?? dayFirst![3];

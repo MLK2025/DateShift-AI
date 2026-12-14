@@ -9,7 +9,7 @@ if (exporters.size !== 1) throw new Error("Expected one Word exporter referenced
 
 const [current] = exporters;
 await access(new URL(current, directory));
-const bridge = `export { createSampleLedgerDocument } from "./${current}";\n`;
+const bridge = `export { createSampleLedgerDocument, createSampleStatementWord, readSampleStatementTemplate } from "./${current}";\n`;
 // Keep these previously published import URLs available to open tabs.
 const aliases = ["mock-ledger-current.js", "mock-ledger-docx-DiQvRnSa.js", "mock-ledger-docx-C2gC3-c4.js"];
 await Promise.all(aliases.filter((entry) => entry !== current)

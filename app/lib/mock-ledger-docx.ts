@@ -4,6 +4,7 @@ import { generateMockLedger, templateDate } from "./mock-ledger";
 import type { MockPattern } from "./mock-transactions";
 import { addSampleFooter } from "./sample-docx-footer";
 import { openWordDocument, replaceTextInRuns } from "./word-text";
+export { createSampleStatementWord, readSampleStatementTemplate } from "./sample-statement-word";
 
 const word = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const docxMime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";

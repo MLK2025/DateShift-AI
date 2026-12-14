@@ -29,7 +29,8 @@ function headerColumns(row: string[]) {
   const description = labels.findIndex((label) => /^(?:(?:transaction )?(?:description|details|narration)|particulars)\b/.test(label));
   const reference = labels.findIndex((label) => /^(?:(?:transaction )?ref(?:erence)?|chq|cheque|check)\b/.test(label));
   const valueDate = labels.findIndex((label) => /^(?:value|effective) date\b/.test(label));
-  return { date, debit, credit, balance, description, reference, valueDate, width: row.length };
+  const time = labels.findIndex((label) => /^(?:(?:transaction|posting|booking) )?(?:time|timestamp)$/.test(label));
+  return { date, debit, credit, balance, description, reference, valueDate, time, width: row.length };
 }
 
 type CashRow = {
@@ -40,6 +41,7 @@ type CashRow = {
   description?: Element;
   reference?: Element;
   valueDate?: Element;
+  time?: Element;
 };
 type Summary = Record<"opening" | "closing" | "debit" | "credit", Element[]>;
 
@@ -51,7 +53,7 @@ const summaryLabels = {
 };
 
 function summaryAmount(cells: Element[], currency: string) {
-  const amounts = cells.map(cellText).filter((value) => !emptyAmount.test(value)).map((value) => parseMoney(value, currency));
+  const amounts = cells.map(cellText).filter((value) => !emptyAmount.test(value) && !placeholder.test(value)).map((value) => parseMoney(value, currency));
   if (!amounts.length) return null;
   if (amounts[0] === null || amounts.some((amount) => amount !== amounts[0])) {
     throw new Error("The Word file contains unreadable or conflicting summary balances. Use a document for one account and statement period.");
@@ -60,6 +62,7 @@ function summaryAmount(cells: Element[], currency: string) {
 }
 
 const emptyAmount = /^(?:[-–—]|\s*)$/;
+const placeholder = /^\{\{\s*[a-z_]+\s*\}\}$/i;
 
 export function hasTransactionColumns(text: string) {
   return /\b(?:debits?|withdrawals?|money out)\b[\s\S]{0,45}\b(?:credits?|deposits?|money in)\b[\s\S]{0,45}\bbalance\b/i.test(text);
@@ -75,7 +78,7 @@ export function indexLedgerXml(xml: string) {
     }),
   );
   const summaryRows = tables.flat().filter(({ cells }) => cells.length === 2);
-  const currencies = new Set(summaryRows.filter(({ values }) => /^currency:?$/i.test(values[0])).map(({ values }) => values[1].toUpperCase()).filter(Boolean));
+  const currencies = new Set(summaryRows.filter(({ values }) => /^currency:?$/i.test(values[0])).map(({ values }) => values[1].toUpperCase()).filter((value) => value && !placeholder.test(value)));
   if (currencies.size > 1) throw new Error("Use a statement with one currency per projection.");
   const currency = [...currencies][0] ?? "";
   const summaries: Summary = { opening: [], closing: [], debit: [], credit: [] };
@@ -129,7 +132,7 @@ export function indexLedgerXml(xml: string) {
       transactions.push({ date, description, debit: outflow, credit: credit < 0 ? BigInt(0) : credit, balance });
       cashRows.push({
         debit: cells[columns.debit], credit: cells[columns.credit], balance: cells[columns.balance],
-        date: cells[columns.date], description: cells[columns.description], reference: cells[columns.reference], valueDate: cells[columns.valueDate],
+        date: cells[columns.date], description: cells[columns.description], reference: cells[columns.reference], valueDate: cells[columns.valueDate], time: cells[columns.time],
       });
     }
   }
@@ -179,17 +182,18 @@ function inlineTotals(document: Document) {
   });
 }
 
-function cashCellValue(cell: Element, amount: bigint, keepBlank: boolean) {
+function cashCellValue(cell: Element, amount: bigint, keepBlank: boolean, currency?: string) {
   const prior = cellText(cell);
   if (keepBlank && emptyAmount.test(prior) && amount === BigInt(0)) return prior;
-  if (!/[-−]/.test(prior) && parseMoney(prior) === amount) return prior;
-  const currencyPrefix = prior.match(/^[(-]?\s*([₵$€£]|[A-Z]{3})(?=\s*[(\d-])/i)?.[1];
+  if (!/[-−]/.test(prior) && parseMoney(prior, currency) === amount) return prior;
+  const sourcePrefix = prior.match(/^[(-]?\s*([₵$€£]|[A-Z]{3})(?=\s*[(\d-])/i)?.[1];
+  const currencyPrefix = sourcePrefix && currency && parseMoney(`${sourcePrefix} 0`, currency) === null ? currency : sourcePrefix;
   const amountText = formatMoney(amount);
   return currencyPrefix ? `${currencyPrefix} ${amountText}` : amountText;
 }
 
-function setCashCell(cell: Element, amount: bigint, keepBlank = false, matchCell?: Element) {
-  setLedgerCellText(cell, cashCellValue(cell, amount, keepBlank), { matchCell: amount !== BigInt(0) ? matchCell : undefined });
+function setCashCell(cell: Element, amount: bigint, keepBlank = false, matchCell?: Element, currency?: string) {
+  setLedgerCellText(cell, cashCellValue(cell, amount, keepBlank, currency), { matchCell: amount !== BigInt(0) ? matchCell : undefined });
 }
 
 function matchAmountStyle(text: Element, example: Element) {
@@ -258,6 +262,7 @@ export function writeLedgerAmounts(
   summaries: Summary,
   projection: Pick<LedgerProjection, "opening" | "closing" | "debitTotal" | "creditTotal" | "transactions">,
   matchBlankStyles = false,
+  currency?: string,
 ) {
   const example = (kind: "debit" | "credit") => matchBlankStyles
     ? cashRows.find((row) => (parseMoney(cellText(row[kind])) ?? BigInt(0)) !== BigInt(0))?.[kind]
@@ -266,13 +271,13 @@ export function writeLedgerAmounts(
   const creditStyle = example("credit");
   for (const [index, row] of cashRows.entries()) {
     const amount = projection.transactions[index];
-    setCashCell(row.debit, amount.debit, true, debitStyle);
-    setCashCell(row.credit, amount.credit, true, creditStyle);
-    setCashCell(row.balance, amount.balance);
+    setCashCell(row.debit, amount.debit, true, debitStyle, currency);
+    setCashCell(row.credit, amount.credit, true, creditStyle, currency);
+    setCashCell(row.balance, amount.balance, false, undefined, currency);
   }
   const totals = { opening: projection.opening, closing: projection.closing, debit: projection.debitTotal, credit: projection.creditTotal };
   for (const key of Object.keys(summaries) as (keyof Summary)[]) {
-    for (const cell of summaries[key]) setCashCell(cell, totals[key]);
+    for (const cell of summaries[key]) setCashCell(cell, totals[key], false, undefined, currency);
   }
   for (const { nodes, starts, matches } of inlineTotals(document)) {
     for (const { kind, start, value } of matches.reverse()) {

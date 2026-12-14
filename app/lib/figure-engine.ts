@@ -97,7 +97,7 @@ function sumUnits(values: bigint[]) {
   return values.reduce((sum, value) => sum + value, zero);
 }
 
-function rebalanceUnits(values: bigint[], target: bigint, strategy: FigureStrategy) {
+export function rebalanceUnits(values: bigint[], target: bigint, strategy: FigureStrategy) {
   if (!values.length) return [];
   const current = sumUnits(values);
   if (strategy === "last") {

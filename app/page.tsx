@@ -9,6 +9,8 @@ import { DocxDocumentPreview } from "./docx-preview";
 import { PdfWordWorkspace } from "./pdf-word-workspace";
 import { MockTransactionsWorkspace } from "./mock-transactions-workspace";
 
+import { shiftParts } from "./lib/month-shift";
+
 export const dynamic = "force-static";
 
 type Direction = "forward" | "backward";
@@ -65,18 +67,6 @@ const numberWords: Record<string, number> = {
 
 function daysInMonth(year: number, month: number) {
   return new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
-}
-
-function shiftParts(year: number, month: number, day: number, amount: number, preserveMonthEnd = false) {
-  const absolute = month + amount;
-  const nextYear = year + Math.floor(absolute / 12);
-  const nextMonth = ((absolute % 12) + 12) % 12;
-  const wasMonthEnd = day === daysInMonth(year, month);
-  return {
-    year: nextYear,
-    month: nextMonth,
-    day: preserveMonthEnd && wasMonthEnd ? daysInMonth(nextYear, nextMonth) : Math.min(day, daysInMonth(nextYear, nextMonth)),
-  };
 }
 
 function ordinal(day: number) {
@@ -669,7 +659,7 @@ export default function Home() {
             <div>
               <span className="eyebrow">PRIVATE DOCUMENT EDITOR</span>
               <h1>{task === "mock" ? "Mock transaction generator" : task === "convert" ? "Convert PDF to Word" : task === "both" ? "Update dates and figures" : task === "ledger" ? "Transaction balances" : task === "dates" ? <>Move every date.<br /><span>Keep the document.</span></> : <>Balance every figure.<br /><span>Reach the exact total.</span></>}</h1>
-              <p>{task === "mock" ? "Generate synthetic payroll and everyday transactions to test table layouts and filters." : task === "convert" ? "Create a Word document from a PDF, then preview it before downloading." : task === "both" ? "Shift dates and recalculate financial figures in a single Word or text-based PDF document." : task === "ledger" ? "Reconcile a Word transaction table, then model how an opening balance, debits, and credits reach your target closing balance." : task === "dates" ? "Upload a Word or PDF document. DateShift updates approved dates inside a new copy while retaining the original document’s remaining content and layout." : "Find financial figures, calculate an exact target total without rounding drift, and write the approved amounts into a new Word or PDF copy."}</p>
+              <p>{task === "mock" ? "Build a sample statement with exact payroll, transaction balances, and a reusable account profile. Preview it before exporting to Word or PDF." : task === "convert" ? "Create a Word document from a PDF, then preview it before downloading." : task === "both" ? "Shift dates and recalculate financial figures in a single Word or text-based PDF document." : task === "ledger" ? "Reconcile a Word transaction table, then model how an opening balance, debits, and credits reach your target closing balance." : task === "dates" ? "Upload a Word or PDF document. DateShift updates approved dates inside a new copy while retaining the original document’s remaining content and layout." : "Find financial figures, calculate an exact target total without rounding drift, and write the approved amounts into a new Word or PDF copy."}</p>
               <div className="task-switcher" role="group" aria-label="DateShift tools">
                 <button aria-pressed={task === "dates"} className={task === "dates" ? "active" : ""} onClick={() => switchTask("dates")}><span aria-hidden="true">◷</span><b>Update dates</b><small>Shift calendar dates</small></button>
                 <button aria-pressed={task === "figures"} className={task === "figures" ? "active" : ""} onClick={() => switchTask("figures")}><span aria-hidden="true">Σ</span><b>Balance figures</b><small>Reach an exact total</small></button>

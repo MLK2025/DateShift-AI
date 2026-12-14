@@ -18,6 +18,14 @@ DateShift AI is a private browser-based document editor that updates dates and r
 - Preserve Word formatting runs, tables, colors, headers, footers, and document structure.
 - Process documents locally in the browser.
 
+## Sample statements
+
+Open **Mock transactions** to generate rows or fill an uploaded Word ledger template. Set salary paid as a batch total, an amount per payee times the payee count, or the sum of the salary rows. Editing an individual transaction amount locks it. The reconciler keeps those locks, satisfies the salary target, then uses eligible rows to reconcile debit, credit, and closing targets in whole minor units. Review the statement before preparing a Word or PDF export with the visible **SAMPLE** footer.
+
+Save account profile presets and custom GH_BANKING descriptions in browser storage. Date shifts apply to the transaction dates, statement period, and reporting date together. Enter reporting time and its timezone separately, and edit transaction times in the row controls.
+
+In Word templates, supported metadata labels and placeholders can appear in the body or header. Use placeholders such as `{{account_holder}}`, `{{account_number}}`, `{{bank_name}}`, `{{branch}}`, `{{address}}`, `{{currency}}`, `{{currency_symbol}}`, `{{statement_period}}`, and `{{reporting_time}}`. The Word export uses the template's transaction table. The PDF export uses DateShift's statement layout with the same approved rows and totals.
+
 ## Local development
 
 Requirements:
