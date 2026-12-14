@@ -26,6 +26,12 @@ Save account profile presets and custom GH_BANKING descriptions in browser stora
 
 In Word templates, supported metadata labels and placeholders can appear in the body or header. Use placeholders such as `{{account_holder}}`, `{{account_number}}`, `{{bank_name}}`, `{{branch}}`, `{{address}}`, `{{currency}}`, `{{currency_symbol}}`, `{{statement_period}}`, and `{{reporting_time}}`. The Word export uses the template's transaction table. The PDF export uses DateShift's statement layout with the same approved rows and totals.
 
+## Edit an uploaded statement
+
+Choose **Edit statement** for a DOCX or text-based PDF. Review each detected account field, including repeated headers and footers. A saved account profile can supply replacements for several matches at once. Recognized transaction tables also support exact payroll and balance targets, pinned amounts, date and time edits, and GH_BANKING descriptions. One export produces a SAMPLE copy in the source format.
+
+Word retains the source table and text runs. Changed PDF pages retain their rendered page artwork and receive an updated searchable text layer. Replacement fonts use compatible PDF faces. Scanned PDFs need OCR before their fields can be detected.
+
 ## Local development
 
 Requirements:

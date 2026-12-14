@@ -19,7 +19,7 @@ export function cellText(cell: Element) {
   return elements(cell, "p").map((paragraph) => elements(paragraph, "t").map((run) => run.textContent ?? "").join("")).join(" ").replace(/\s+/g, " ").trim();
 }
 
-function headerColumns(row: string[]) {
+export function headerColumns(row: string[]) {
   const labels = row.map((cell) => cell.toLowerCase().replace(/[.()]/g, " ").trim());
   const date = labels.findIndex((label) => /^(?:transaction |posting |booking )?date\b/.test(label));
   const debit = labels.findIndex((label) => /^(?:debits?|withdrawals?|money out|payments out)\b/.test(label));

@@ -29,8 +29,8 @@ export async function openWordDocument(file: Blob) {
   return { zip, xml: await entry.async("string") };
 }
 
-export function indexWordText(xml: string) {
-  const document = new DOMParser().parseFromString(xml, "application/xml");
+export function indexWordText(xml: string | Document) {
+  const document = typeof xml === "string" ? new DOMParser().parseFromString(xml, "application/xml") : xml;
   if (document.getElementsByTagName("parsererror").length) throw new Error("This Word document contains unreadable XML.");
 
   const paragraphs: { start: number; end: number; nodes: Element[]; starts: number[] }[] = [];

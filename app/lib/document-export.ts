@@ -33,6 +33,12 @@ function ancestorByLocalName(node: Element, localName: string) {
 }
 
 function isoDateForControl(value: string) {
+  const isoClock = value.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})(:\d{2})?(?:\s+(GMT|UTC|Africa\/Accra|[+-]\d{2}:\d{2}|[A-Za-z_]+\/[A-Za-z_]+))?$/i);
+  if (isoClock) {
+    const zone = isoClock[4] ?? "";
+    const suffix = /^(?:GMT|UTC|Africa\/Accra)$/i.test(zone) ? "Z" : /^[+-]/.test(zone) ? zone : "";
+    return `${isoClock[1]}T${isoClock[2]}${isoClock[3] ?? ":00"}${suffix}`;
+  }
   const monthNames = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
   const monthPattern = "(?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)";
   const separator = "[\\s\\u200B\\u2060]*[-‐‑‒–—−/.][\\s\\u200B\\u2060]*";
@@ -88,8 +94,7 @@ function syncDateContentControl(insertionNode: Element, updatedValue: string) {
   }
 }
 
-export function updateDocumentXml(xml: string, changes: DocumentChange[]) {
-  const { document, paragraphs, text } = indexWordText(xml);
+export function applyIndexedWordChanges({ paragraphs, text }: ReturnType<typeof indexWordText>, changes: DocumentChange[]) {
   const selected = changes.filter((change) => change.selected).sort((a, b) => a.sourceIndex - b.sourceIndex);
   let cursor = 0;
   let appliedCount = 0;
@@ -111,7 +116,13 @@ export function updateDocumentXml(xml: string, changes: DocumentChange[]) {
     }
   }
 
-  return { xml: new XMLSerializer().serializeToString(document), appliedCount };
+  return appliedCount;
+}
+
+export function updateDocumentXml(xml: string, changes: DocumentChange[]) {
+  const indexed = indexWordText(xml);
+  const appliedCount = applyIndexedWordChanges(indexed, changes);
+  return { xml: new XMLSerializer().serializeToString(indexed.document), appliedCount };
 }
 
 async function updateDocx(file: File, changes: DocumentChange[]): Promise<UpdatedDocument> {

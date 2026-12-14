@@ -1,8 +1,9 @@
 "use client";
 
 import { useMemo, useRef, useState } from "react";
-import { loadWordExporter, SampleStatementExport } from "./sample-ledger-template";
+import { loadWordExporter, SampleStatementExport, type UploadedExport } from "./sample-ledger-template";
 import { StatementCatalog } from "./statement-catalog";
+import { StatementFieldReview } from "./statement-field-review";
 import { StatementCalculationControls, StatementProfileEditor, type ProfilePreset } from "./statement-settings";
 import { ghCatalog, validGhTemplate, type GhTemplate } from "./lib/ghana-descriptions";
 import { formatMoney } from "./lib/ledger";
@@ -10,6 +11,8 @@ import { generateMockLedger } from "./lib/mock-ledger";
 import { generateMockTransactions, type MockPattern } from "./lib/mock-transactions";
 import { initialProfile, initialStatementSettings, inputMoney, prepareSampleStatement, sampleTransactionRow, statementHeader, statementTotals, type RowEdit, type StatementRow, type StatementSnapshot } from "./lib/sample-statement";
 import type { readSampleStatementTemplate } from "./lib/sample-statement-word";
+import { profileFromFields, uploadedProfile, type FieldEdit } from "./lib/statement-fields";
+import type { UploadedStatement } from "./lib/uploaded-statement-source";
 
 type Template = Awaited<ReturnType<typeof readSampleStatementTemplate>> & { file: File };
 type Library = { presets: ProfilePreset[]; custom: GhTemplate[]; disabled: string[]; excluded: string[] };
@@ -42,7 +45,7 @@ function templateRows(template: Template, pattern: MockPattern, company: string,
   return { rows, opening: plan.opening };
 }
 
-export function MockTransactionsWorkspace() {
+export function MockTransactionsWorkspace({ uploadedMode = false, initialFile = null }: { uploadedMode?: boolean; initialFile?: File | null }) {
   const [company, setCompany] = useState("");
   const [pattern, setPattern] = useState<MockPattern>("salary");
   const [batch, setBatch] = useState(1);
@@ -60,6 +63,8 @@ export function MockTransactionsWorkspace() {
   const [storageMessage, setStorageMessage] = useState(initialStorage.message);
   const [mode, setMode] = useState<"generic" | "GH_BANKING">("generic");
   const [template, setTemplate] = useState<Template | null>(null);
+  const [uploaded, setUploaded] = useState<UploadedStatement | null>(null);
+  const [fieldEdits, setFieldEdits] = useState<Record<string, FieldEdit>>({});
   const [templateMessage, setTemplateMessage] = useState("");
   const [loadingTemplate, setLoadingTemplate] = useState(false);
   const templateRequest = useRef(0);
@@ -73,6 +78,7 @@ export function MockTransactionsWorkspace() {
   ], [library.disabled, library.custom]);
   const source = useMemo(() => {
     try {
+      if (uploadedMode) return { rows: uploaded?.ledger?.rows ?? [], opening: uploaded?.ledger?.opening ?? zero, error: "" };
       return { ...(template ? templateRows(template, pattern, company, batch) : {
         rows: generateMockTransactions(pattern, company, batch, new Date(`${today}T00:00:00Z`))
           .map((row, index) => ({ ...sampleTransactionRow(row), id: `generated-${index}` })),
@@ -81,25 +87,33 @@ export function MockTransactionsWorkspace() {
     } catch (error) {
       return { rows: [], opening: zero, error: error instanceof Error ? error.message : "The template could not supply sample rows." };
     }
-  }, [template, today, pattern, company, batch]);
+  }, [template, today, pattern, company, batch, uploaded, uploadedMode]);
+  const payroll = uploadedMode ? source.rows.some((row) => edits[row.id]?.payroll ?? row.payroll) : pattern === "salary";
 
   const calculation = useMemo<{ snapshot: StatementSnapshot | null; error: string }>(() => {
-    if (!source.rows.length) return { snapshot: null, error: source.error };
     try {
+      if (!source.rows.length) {
+        if (uploaded) uploadedProfile(profile, reporting, settings);
+        return { snapshot: null, error: source.error };
+      }
       return {
         snapshot: prepareSampleStatement({
           rows: source.rows, opening: source.opening, edits, profile, reporting,
-          settings: pattern === "salary" ? settings : { ...settings, salaryMode: "rows", allowances: "", reimbursements: "", deductions: "" },
-          descriptions: mode === "GH_BANKING" ? { templates: catalog, excluded: library.excluded, company, batch } : undefined,
+          settings: payroll ? settings : { ...settings, salaryMode: "rows", allowances: "", reimbursements: "", deductions: "" },
+          descriptions: mode === "GH_BANKING" ? { templates: catalog, excluded: library.excluded, company: company || profile.holder, batch } : undefined,
         }),
         error: "",
       };
     } catch (failure) {
       return { snapshot: null, error: failure instanceof Error ? failure.message : "Check the statement values." };
     }
-  }, [source, edits, profile, reporting, settings, pattern, mode, catalog, library.excluded, company, batch]);
+  }, [source, edits, profile, reporting, settings, payroll, mode, catalog, library.excluded, company, batch, uploaded]);
 
   const { snapshot, error } = calculation;
+  const uploadExport = useMemo<UploadedExport | undefined>(() => uploaded ? {
+    source: uploaded, edits: fieldEdits, profile, reporting, settings,
+  } : undefined, [uploaded, fieldEdits, profile, reporting, settings]);
+  const reviewed = uploaded && !error ? uploadedProfile(profile, reporting, settings, snapshot) : { profile, reporting };
   const visibleRows = snapshot?.rows ?? source.rows;
   const originalDates = new Map(source.rows.map((row) => [row.id, row.date]));
   const months = Array.from(new Set(visibleRows.map((row) => row.date.slice(0, 7)))).sort();
@@ -124,16 +138,28 @@ export function MockTransactionsWorkspace() {
     setTemplateMessage("");
     setLoadingTemplate(false);
     if (!file) return;
-    if (!/\.docx$/i.test(file.name) || file.size > 25 * 1024 * 1024) {
-      setTemplateMessage("Choose a Word .docx template up to 25 MB.");
+    if (!(uploadedMode ? /\.(docx|pdf)$/i : /\.docx$/i).test(file.name) || file.size > 25 * 1024 * 1024) {
+      setTemplateMessage(uploadedMode ? "Choose a Word or text-based PDF document up to 25 MB." : "Choose a Word .docx template up to 25 MB.");
       return;
     }
     setLoadingTemplate(true);
     try {
-      const { readSampleStatementTemplate } = await loadWordExporter();
-      const data = await readSampleStatementTemplate(file);
-      if (request !== templateRequest.current) return;
-      setTemplate({ ...data, file });
+      if (uploadedMode) {
+        const { inspectUploadedStatement } = await import("./lib/uploaded-statement-source");
+        const data = await inspectUploadedStatement(file);
+        if (request !== templateRequest.current) return;
+        const detected = profileFromFields(data.fields, { ...initialProfile, currency: data.ledger?.currency || "GHS" });
+        setUploaded(data);
+        setProfile(detected.profile);
+        setReporting(detected.reporting ?? { date: today, time: clock.slice(11, 19), timezone: "GMT" });
+        setSettings(initialStatementSettings);
+        setFieldEdits({});
+      } else {
+        const { readSampleStatementTemplate } = await loadWordExporter();
+        const data = await readSampleStatementTemplate(file);
+        if (request !== templateRequest.current) return;
+        setTemplate({ ...data, file });
+      }
       setEdits({});
       setMonth("");
     } catch (error) {
@@ -148,43 +174,52 @@ export function MockTransactionsWorkspace() {
   }
 
   return (
-    <section className="mock-workspace" aria-label="Mock transaction generator">
-      <article className="panel mock-controls" id="how-it-works">
+    <section className="mock-workspace" aria-label={uploadedMode ? "Uploaded statement editor" : "Mock transaction generator"}>
+      {!uploadedMode && <article className="panel mock-controls" id="how-it-works">
         <label className="mock-field"><span>Placeholder company name</span><input value={company} maxLength={64} placeholder="Example Company" onChange={(event) => setCompany(event.currentTarget.value)} /></label>
         <fieldset className="mock-pattern"><legend>Sample pattern</legend><div>
           <label><input type="radio" name="mockPattern" checked={pattern === "salary"} onChange={() => { setPattern("salary"); setEdits({}); setMonth(""); }} /> Salary structured</label>
           <label><input type="radio" name="mockPattern" checked={pattern === "non-salary"} onChange={() => { setPattern("non-salary"); setEdits({}); setMonth(""); }} /> Non-salary structured</label>
         </div></fieldset>
         <button type="button" className="primary-button" onClick={() => { setBatch((value) => value + 1); setMonth(""); }}>Regenerate samples</button>
-      </article>
-      <article className="panel mock-table sample-template-controls">
-        <div className="mock-table-heading"><div><h2>Statement source</h2><p>Start with generated rows or use a Word ledger template with date, description, debit, credit, and balance columns.</p></div></div>
+      </article>}
+      <article className="panel mock-table sample-template-controls" id={uploadedMode ? "how-it-works" : undefined}>
+        <div className="mock-table-heading"><div><h2>Statement source</h2><p>{uploadedMode
+          ? "Choose a Word document or text-based PDF. Review its detected account details and any transaction table before preparing a SAMPLE copy."
+          : "Start with generated rows or use a Word ledger template with date, description, debit, credit, and balance columns."}</p></div></div>
         <div className="sample-template-fields">
-          <label className="mock-field"><span>Word template</span><input type="file" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+          <label className="mock-field"><span>{uploadedMode ? "Word or PDF statement" : "Word template"}</span>
+            <input type="file" accept={uploadedMode ? ".docx,.pdf,application/pdf" : ".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"}
             onChange={(event) => { void selectTemplate(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} /></label>
-          {(template || loadingTemplate) && <button type="button" className="secondary-button" onClick={() => {
+          {!uploadedMode && (template || loadingTemplate) && <button type="button" className="secondary-button" onClick={() => {
             templateRequest.current++; setLoadingTemplate(false); setTemplate(null); setTemplateMessage(""); setEdits({}); setMonth("");
           }}>Use generated rows</button>}
+          {uploadedMode && initialFile && !uploaded && <button type="button" className="secondary-button" disabled={loadingTemplate}
+            onClick={() => void selectTemplate(initialFile)}>Inspect {initialFile.name}</button>}
         </div>
-        {loadingTemplate && <p role="status">Reading the Word template…</p>}
+        {loadingTemplate && <p role="status">Reading the document…</p>}
+        {uploaded && <p>Using <strong>{uploaded.file.name}</strong></p>}
+        {uploaded?.ledgerMessage && <p className="notice" role="status">{uploaded.ledgerMessage}</p>}
         {template && <p>Using <strong>{template.file.name}</strong></p>}
         {templateMessage && <p className="notice" role="alert">{templateMessage}</p>}
       </article>
 
+      {(!uploadedMode || uploaded) && <>
       <StatementProfileEditor profile={profile} onProfile={setProfile} reporting={reporting} onReporting={setReporting} presets={library.presets}
         onSave={(name) => saveLibrary({ ...library, presets: [...library.presets.filter((preset) => preset.name !== name), { name, profile, reporting }] }, `Saved ${name} on this device.`)}
         onLoad={(preset) => { setProfile({ ...initialProfile, ...preset.profile }); setReporting(preset.reporting); setStorageMessage(`Loaded ${preset.name}.`); }}
         onDelete={(name) => saveLibrary({ ...library, presets: library.presets.filter((preset) => preset.name !== name) }, `Deleted ${name}.`)} />
-      <StatementCalculationControls settings={settings} onSettings={setSettings} payroll={pattern === "salary"} defaultOpening={formatMoney(source.opening)} />
-      <StatementCatalog mode={mode} onMode={setMode} templates={catalog} excluded={library.excluded}
+      {uploaded && <StatementFieldReview fields={uploaded.fields} edits={fieldEdits} onEdits={setFieldEdits} profile={reviewed.profile} reporting={reviewed.reporting} />}
+      <StatementCalculationControls settings={settings} onSettings={setSettings} payroll={payroll} defaultOpening={formatMoney(source.opening)} datesOnly={Boolean(uploaded && !uploaded.ledger)} />
+      {(!uploadedMode || uploaded?.ledger) && <StatementCatalog mode={mode} onMode={setMode} templates={catalog} excluded={library.excluded}
         onExcluded={(excluded) => saveLibrary({ ...library, excluded })}
         onSave={saveDescription} onDelete={(entry) => saveLibrary({ ...library, custom: library.custom.filter(({ id }) => id !== entry.id) })}
         onToggle={(entry) => entry.id.startsWith("gh-")
           ? saveLibrary({ ...library, disabled: entry.enabled ? [...library.disabled, entry.id] : library.disabled.filter((id) => id !== entry.id) })
-          : saveDescription({ ...entry, enabled: !entry.enabled })} />
+          : saveDescription({ ...entry, enabled: !entry.enabled })} />}
       {storageMessage && <p className="statement-message" role="status">{storageMessage}</p>}
-
-      <article className="panel mock-table">
+      {error && !visibleRows.length && <p className="notice" role="alert">{error}</p>}
+      {visibleRows.length > 0 && <article className="panel mock-table">
         <div className="mock-table-heading">
           <div><h2>Sample statement preview</h2><p>Editing an amount locks it. Unlock it to include it in future recalculations. Date and time inputs show values before the month shift.</p></div>
           <span className="statement-sample">SAMPLE</span>
@@ -209,7 +244,7 @@ export function MockTransactionsWorkspace() {
           <table><thead><tr><th scope="col">Date and time</th><th scope="col">Description</th><th scope="col">Category</th><th scope="col">Amount</th><th scope="col">Locked</th><th scope="col">Debit</th><th scope="col">Credit</th><th scope="col">Balance</th></tr></thead>
             <tbody>{filtered.length ? filtered.map((row) => {
               const edit = edits[row.id];
-              const reference = row.reference;
+              const reference = row.reference || row.id;
               const locked = edit?.locked ?? row.locked;
               const originalDate = edit?.date ?? originalDates.get(row.id) ?? row.date;
               return <tr key={row.id}>
@@ -219,7 +254,10 @@ export function MockTransactionsWorkspace() {
                   {snapshot && row.date !== originalDate && <small>{row.date} after shift</small>}
                 </div></td>
                 <td><input aria-label={`Description for ${reference}`} value={edit?.description ?? row.description} maxLength={220} onChange={(event) => updateRow(row.id, { description: event.currentTarget.value })} /><small>{reference}</small></td>
-                <td>{row.category}</td>
+                <td>{uploadedMode && row.flow === "credit"
+                  ? <label className="statement-check"><input aria-label={`Payroll credit for ${reference || row.id}`} type="checkbox"
+                    checked={edit?.payroll ?? row.payroll} onChange={(event) => updateRow(row.id, { payroll: event.currentTarget.checked })} /> Payroll</label>
+                  : row.category}</td>
                 <td>{row.flow === "opening" ? "—" : <input className="statement-amount" aria-label={`Set ${row.flow} amount for ${reference}`} inputMode="decimal" maxLength={26}
                   value={(locked || !snapshot) && edit?.amount !== undefined ? edit.amount : inputMoney(row.amount)}
                   onChange={(event) => updateRow(row.id, { amount: event.currentTarget.value, locked: true, flow: row.flow === "opening" ? undefined : row.flow })} />}</td>
@@ -232,8 +270,10 @@ export function MockTransactionsWorkspace() {
             }) : <tr><td colSpan={8}>No sample transactions match these filters.</td></tr>}</tbody>
           </table>
         </div>
-      </article>
-      <SampleStatementExport snapshot={loadingTemplate ? null : snapshot} file={template?.file ?? null} />
+      </article>}
+      <SampleStatementExport snapshot={loadingTemplate ? null : snapshot} file={template?.file ?? null} uploaded={uploadExport}
+        disabled={loadingTemplate || Boolean(error)} />
+      </>}
     </section>
   );
 }

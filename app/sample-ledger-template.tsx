@@ -2,7 +2,9 @@
 
 import { useEffect, useRef, useState } from "react";
 import { DocxDocumentPreview } from "./docx-preview";
-import type { StatementSnapshot } from "./lib/sample-statement";
+import type { ReportingTime, StatementProfile, StatementSettings, StatementSnapshot } from "./lib/sample-statement";
+import type { FieldEdit } from "./lib/statement-fields";
+import type { UploadedStatement } from "./lib/uploaded-statement-source";
 
 export async function loadWordExporter() {
   try {
@@ -20,7 +22,11 @@ export async function loadWordExporter() {
   }
 }
 
-type Prepared = { snapshot: StatementSnapshot; source: File | null; format: "docx" | "pdf"; blob: Blob; fileName: string; url: string };
+export type UploadedExport = {
+  source: UploadedStatement; edits: Record<string, FieldEdit>; profile: StatementProfile; reporting: ReportingTime; settings: StatementSettings;
+};
+type ExportState = { snapshot: StatementSnapshot | null; source: File | null; uploaded?: UploadedExport; format: "docx" | "pdf" };
+type Prepared = ExportState & { blob: Blob; fileName: string; url: string };
 
 function SampleExportPreview({ output }: { output: Prepared }) {
   return (
@@ -36,14 +42,18 @@ function SampleExportPreview({ output }: { output: Prepared }) {
   );
 }
 
-export function SampleStatementExport({ snapshot, file }: { snapshot: StatementSnapshot | null; file: File | null }) {
-  const [format, setFormat] = useState<Prepared["format"]>("docx");
+export function SampleStatementExport({ snapshot, file, uploaded, disabled }: {
+  snapshot: StatementSnapshot | null; file: File | null; uploaded?: UploadedExport; disabled?: boolean;
+}) {
+  const [selectedFormat, setFormat] = useState<Prepared["format"]>("docx");
+  const format = uploaded?.source.kind ?? selectedFormat;
   const [prepared, setPrepared] = useState<Prepared | null>(null);
   const [pending, setPending] = useState(false);
   const mounted = useRef(false);
-  const [failure, setFailure] = useState<{ message: string; snapshot: StatementSnapshot; format: Prepared["format"]; file: File | null } | null>(null);
-  const output = prepared?.snapshot === snapshot && prepared.source === file && prepared.format === format ? prepared : null;
-  const error = failure?.snapshot === snapshot && failure.file === file && failure.format === format ? failure.message : "";
+  const [failure, setFailure] = useState<(ExportState & { message: string }) | null>(null);
+  const current = (item: ExportState | null) => item && item.snapshot === snapshot && item.source === file && item.uploaded === uploaded && item.format === format;
+  const output = current(prepared) ? prepared : null;
+  const error = current(failure) ? failure!.message : "";
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
@@ -51,17 +61,23 @@ export function SampleStatementExport({ snapshot, file }: { snapshot: StatementS
   useEffect(() => () => { if (prepared) URL.revokeObjectURL(prepared.url); }, [prepared]);
 
   async function prepare() {
-    if (!snapshot || pending) return;
+    if ((!snapshot && !uploaded) || pending || disabled) return;
     setPending(true);
     setPrepared(null);
     setFailure(null);
     try {
-      const result = format === "docx"
-        ? await (await loadWordExporter()).createSampleStatementWord(snapshot, file ?? undefined)
-        : await (await import("./lib/sample-statement-pdf")).createSampleStatementPdf(snapshot);
-      if (mounted.current) setPrepared({ ...result, url: URL.createObjectURL(result.blob), snapshot, source: file, format });
+      let result: { blob: Blob; fileName: string };
+      if (uploaded) {
+        const { exportUploadedStatement, planUploadedStatement } = await import("./lib/uploaded-statement-export");
+        result = await exportUploadedStatement(planUploadedStatement(uploaded.source, uploaded.edits, uploaded.profile, uploaded.reporting, uploaded.settings, snapshot));
+      } else if (format === "docx") {
+        result = await (await loadWordExporter()).createSampleStatementWord(snapshot!, file ?? undefined);
+      } else {
+        result = await (await import("./lib/sample-statement-pdf")).createSampleStatementPdf(snapshot!);
+      }
+      if (mounted.current) setPrepared({ ...result, url: URL.createObjectURL(result.blob), snapshot, source: file, uploaded, format });
     } catch (error) {
-      setFailure({ message: error instanceof Error ? error.message : "The sample statement could not be exported.", snapshot, format, file });
+      setFailure({ message: error instanceof Error ? error.message : "The sample statement could not be exported.", snapshot, format, source: file, uploaded });
     } finally {
       setPending(false);
     }
@@ -71,12 +87,13 @@ export function SampleStatementExport({ snapshot, file }: { snapshot: StatementS
     <section className="sample-template" aria-label="Export sample statement">
       <article className="panel mock-table sample-template-controls">
         <div className="mock-table-heading"><div><h2>Export sample statement</h2>
-          <p>{file ? "DOCX uses your Word template. PDF uses the DateShift statement layout." : "Prepare a Word or PDF copy. Each page has a visible SAMPLE footer."}</p></div></div>
+          <p>{uploaded ? `Prepare an updated ${format.toUpperCase()} copy with a visible SAMPLE footer.`
+            : file ? "DOCX uses your Word template. PDF uses the DateShift statement layout." : "Prepare a Word or PDF copy. Each page has a visible SAMPLE footer."}</p></div></div>
         <div className="sample-template-fields">
-          <label className="mock-field"><span>Export format</span><select value={format} onChange={(event) => setFormat(event.currentTarget.value as Prepared["format"])}>
+          {!uploaded && <label className="mock-field"><span>Export format</span><select value={format} onChange={(event) => setFormat(event.currentTarget.value as Prepared["format"])}>
             <option value="docx">Word (.docx)</option><option value="pdf">PDF (.pdf)</option>
-          </select></label>
-          <button type="button" className="primary-button" disabled={!snapshot || pending} onClick={() => void prepare()}>{pending ? "Preparing sample…" : `Prepare sample ${format.toUpperCase()}`}</button>
+          </select></label>}
+          <button type="button" className="primary-button" disabled={(!snapshot && !uploaded) || pending || disabled} onClick={() => void prepare()}>{pending ? "Preparing sample…" : `Prepare sample ${format.toUpperCase()}`}</button>
         </div>
         {error && <p className="notice" role="alert">{error}</p>}
       </article>

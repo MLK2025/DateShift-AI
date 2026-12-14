@@ -5,13 +5,13 @@ import test from "node:test";
 const clientRoot = new URL("../dist/client/", import.meta.url);
 const html = await readFile(new URL("index.html", clientRoot), "utf8");
 
-test("prerenders the DateShift workspace and all six tools", () => {
+test("prerenders the DateShift workspace and all tools", () => {
   assert.match(html, /<html\b[^>]*\blang="en"/i);
   assert.match(html, /<title>DateShift — Update dates and balance document figures<\/title>/);
   assert.match(html, /<main\b[^>]*\bclass="app-shell"/);
   assert.match(html, /Add your document/);
   assert.match(html, /Private on-device mode/);
-  for (const tool of ["Update dates", "Balance figures", "Dates &amp; figures", "Transactions", "PDF to Word", "Mock transactions"]) {
+  for (const tool of ["Update dates", "Balance figures", "Dates &amp; figures", "Transactions", "PDF to Word", "Mock transactions", "Edit statement"]) {
     assert.ok(html.includes(`<b>${tool}</b>`), `The workspace shows the ${tool} tool`);
   }
   assert.doesNotMatch(html, /codex-preview|SkeletonPreview|Your site is taking shape/i);

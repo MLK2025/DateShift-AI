@@ -75,7 +75,7 @@ input[type=range] { width: 100%; margin: 17px 0 4px; accent-color: var(--blue); 
 .example-shift s { color: #8c91a0; }
 .example-shift b { color: var(--orange); }
 .example-shift strong { color: var(--ink); }
-.task-switcher { width: min(100%, 820px); margin-top: 22px; padding: 5px; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 5px; border: 1px solid #dfe3ee; border-radius: 13px; background: #f4f5f8; }
+.task-switcher { width: min(100%, 940px); margin-top: 22px; padding: 5px; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 5px; border: 1px solid #dfe3ee; border-radius: 13px; background: #f4f5f8; }
 .task-switcher button { min-width: 0; border: 0; border-radius: 9px; padding: 10px 12px; display: grid; grid-template-columns: 29px 1fr; grid-template-rows: auto auto; column-gap: 9px; text-align: left; color: #68718a; background: transparent; cursor: pointer; }
 .task-switcher button > span { grid-row: 1 / 3; width: 29px; height: 29px; display: grid; place-items: center; align-self: center; border-radius: 8px; color: #7d859b; background: #e8eaf0; font-size: 14px; }
 .task-switcher button b { color: inherit; font-size: 10px; line-height: 1.3; }
@@ -452,3 +452,12 @@ input[type=range] { width: 100%; margin: 17px 0 4px; accent-color: var(--blue); 
 .statement-amount { width: 9ch; text-align: right; }
 .statement-table td:nth-child(5), .statement-table th:nth-child(5) { text-align: center; }
 .statement-download { text-decoration: none; }
+
+.statement-field-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.statement-field-matches { max-height: 520px; overflow: auto; }
+.statement-field-match { display: grid; grid-template-columns: minmax(135px, .75fr) minmax(150px, 1fr) minmax(180px, 1.4fr); gap: 12px; align-items: center; padding: 10px 4px; border-top: 1px solid var(--line); }
+.statement-field-match > div { overflow-wrap: anywhere; }
+.statement-field-match small { display: block; color: var(--muted); margin-top: 4px; }
+@media (max-width: 680px) {
+  .statement-field-match { grid-template-columns: 1fr; gap: 5px; }
+}

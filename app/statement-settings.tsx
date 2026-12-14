@@ -49,11 +49,12 @@ export function StatementProfileEditor({ profile, onProfile, reporting, onReport
   );
 }
 
-export function StatementCalculationControls({ settings, onSettings, payroll, defaultOpening }: {
+export function StatementCalculationControls({ settings, onSettings, payroll, defaultOpening, datesOnly = false }: {
   settings: StatementSettings;
   onSettings: (settings: StatementSettings) => void;
   payroll: boolean;
   defaultOpening: string;
+  datesOnly?: boolean;
 }) {
   const set = <K extends keyof StatementSettings>(key: K, value: StatementSettings[K]) => onSettings({ ...settings, [key]: value });
   const money = (key: "opening" | "debit" | "credit" | "closing" | "salaryTotal" | "payeeAmount" | "allowances" | "reimbursements" | "deductions", label: string, placeholder = "Optional") => (
@@ -62,15 +63,16 @@ export function StatementCalculationControls({ settings, onSettings, payroll, de
   return (
     <div className="statement-setting-panels">
       <details className="panel statement-panel" open>
-        <summary>Dates and balance targets</summary>
+        <summary>{datesOnly ? "Date shift" : "Dates and balance targets"}</summary>
         <div className="statement-fields">
+          {!datesOnly && <>
           {money("opening", "Opening balance", defaultOpening)}
           {money("debit", "Target total debits")}
           {money("credit", "Target total credits")}
           {money("closing", "Target closing balance")}
           <label className="mock-field"><span>Adjust unlocked rows</span><select value={settings.strategy} onChange={(event) => set("strategy", event.currentTarget.value as StatementSettings["strategy"])}>
             <option value="proportional">Proportionally</option><option value="equal">Share the difference equally</option><option value="last">Change the final unlocked row</option>
-          </select></label>
+          </select></label></>}
           <label className="mock-field"><span>Shift by months</span><input type="number" min="-120" max="120" step="1" value={settings.shiftMonths} onChange={(event) => set("shiftMonths", event.currentTarget.value)} /></label>
           <label className="statement-check"><input type="checkbox" checked={settings.preserveMonthEnd} onChange={(event) => set("preserveMonthEnd", event.currentTarget.checked)} /> Preserve month-end dates</label>
         </div>

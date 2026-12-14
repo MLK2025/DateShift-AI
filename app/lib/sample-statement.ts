@@ -34,7 +34,7 @@ export type StatementRow = {
   amount: bigint;
   locked: boolean;
 };
-export type RowEdit = Partial<Pick<StatementRow, "date" | "time" | "description" | "locked">> & { amount?: string; flow?: MockFlow };
+export type RowEdit = Partial<Pick<StatementRow, "date" | "time" | "description" | "locked" | "payroll">> & { amount?: string; flow?: MockFlow };
 
 export type StatementSettings = {
   opening: string;
@@ -99,7 +99,7 @@ function optionalAmount(value: string, label: string, currency: string, signed =
   return value.trim() ? amount(value, label, currency, signed) : null;
 }
 
-function shiftDate(value: string, shift: number, monthEnd: boolean, label: string) {
+export function shiftStatementDate(value: string, shift: number, monthEnd: boolean, label: string) {
   const date = new Date(`${value}T00:00:00Z`);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(date.getTime())
     || date.toISOString().slice(0, 10) !== value || date.getUTCFullYear() < 1900) throw new Error(`${label} needs a valid date.`);
@@ -110,6 +110,25 @@ function shiftDate(value: string, shift: number, monthEnd: boolean, label: strin
 
 export function statementTime(value: string) {
   return /^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(value) ? value : null;
+}
+
+export function statementMonthShift(settings: Pick<StatementSettings, "shiftMonths">) {
+  const months = Number(settings.shiftMonths);
+  if (!Number.isInteger(months) || Math.abs(months) > 120) throw new Error("Enter a date shift from -120 through 120 whole months.");
+  return months;
+}
+
+export function resolveReportingTime(input: ReportingTime, settings: Pick<StatementSettings, "shiftMonths" | "preserveMonthEnd">) {
+  const reporting = { ...input, date: shiftStatementDate(input.date, statementMonthShift(settings), settings.preserveMonthEnd, "Reporting date"),
+    timezone: input.timezone.trim() };
+  if (!statementTime(reporting.time)) throw new Error("Enter a reporting time in HH:MM or HH:MM:SS.");
+  try {
+    if (!reporting.timezone || !/^[A-Za-z0-9_+\-/:]+$/.test(reporting.timezone)) throw new Error();
+    new Intl.DateTimeFormat("en-GH", { timeZone: reporting.timezone });
+  } catch {
+    throw new Error("Enter a supported reporting timezone such as GMT or Africa/Accra.");
+  }
+  return reporting;
 }
 
 // Equal adjustments stop each row at zero and redistribute any excess.
@@ -146,17 +165,9 @@ export function prepareSampleStatement(input: StatementInput): StatementSnapshot
   const { settings, edits } = input;
   const currency = input.profile.currency.trim().toUpperCase() || "GHS";
   if (!/^[A-Z]{3}$/.test(currency)) throw new Error("Enter a three-letter currency code such as GHS.");
-  const months = Number(settings.shiftMonths);
-  if (!Number.isInteger(months) || Math.abs(months) > 120) throw new Error("Enter a date shift from -120 through 120 whole months.");
-  const shifted = (value: string, label: string) => shiftDate(value, months, settings.preserveMonthEnd, label);
-  const reporting = { ...input.reporting, date: shifted(input.reporting.date, "Reporting date"), timezone: input.reporting.timezone.trim() };
-  if (!statementTime(reporting.time)) throw new Error("Enter a reporting time in HH:MM or HH:MM:SS.");
-  try {
-    if (!reporting.timezone || !/^[A-Za-z0-9_+\-/]+$/.test(reporting.timezone)) throw new Error();
-    new Intl.DateTimeFormat("en-GH", { timeZone: reporting.timezone });
-  } catch {
-    throw new Error("Enter a supported reporting timezone such as GMT or Africa/Accra.");
-  }
+  const months = statementMonthShift(settings);
+  const shifted = (value: string, label: string) => shiftStatementDate(value, months, settings.preserveMonthEnd, label);
+  const reporting = resolveReportingTime(input.reporting, settings);
 
   const rows = input.rows.map((row, index) => {
     const edit = edits[row.id];

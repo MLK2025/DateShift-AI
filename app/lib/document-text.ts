@@ -1,3 +1,5 @@
+import type { PDFDocumentProxy } from "pdfjs-dist";
+
 export type PdfColor = {
   red: number;
   green: number;
@@ -16,6 +18,10 @@ export type PdfTextSpan = {
   rotation: number;
   backgroundColor?: PdfColor;
   textColor?: PdfColor;
+  fontName?: string;
+  fontFamily?: string;
+  bold?: boolean;
+  italic?: boolean;
 };
 
 export type DocumentExtraction = {
@@ -30,6 +36,7 @@ type PdfTextItem = {
   width?: number;
   height?: number;
   transform?: number[];
+  fontName?: string;
 };
 
 function colorDistance(first: PdfColor, second: PdfColor) {
@@ -119,9 +126,7 @@ export async function openPdf(file: File, options?: { fontExtraProperties?: bool
   });
 }
 
-async function readPdf(file: File): Promise<DocumentExtraction> {
-  const task = await openPdf(file);
-  const pdf = await task.promise;
+export async function collectPdfText(pdf: PDFDocumentProxy): Promise<DocumentExtraction> {
   const spans: PdfTextSpan[] = [];
   let text = "";
 
@@ -145,6 +150,8 @@ async function readPdf(file: File): Promise<DocumentExtraction> {
       const height = Math.max(item.height ?? Math.hypot(transform[2] ?? 0, transform[3] ?? 10), 1);
       const [viewportX, viewportY] = viewport.convertToViewportPoint(x, y);
       const colors = context ? sampledColorStyle(context, viewportX, viewportY, width, height) : {};
+      const info = item.fontName && page.commonObjs.has(item.fontName)
+        ? page.commonObjs.get(item.fontName) as { name?: string; bold?: boolean; italic?: boolean } : undefined;
       const start = text.length;
       text += item.str;
       spans.push({
@@ -157,14 +164,28 @@ async function readPdf(file: File): Promise<DocumentExtraction> {
         width,
         height,
         rotation: Math.atan2(transform[1] ?? 0, transform[0] ?? 1) * 180 / Math.PI,
+        fontName: info?.name,
+        fontFamily: item.fontName ? content.styles[item.fontName]?.fontFamily : undefined,
+        bold: info?.bold,
+        italic: info?.italic,
         ...colors,
       });
       text += item.hasEOL ? "\n" : " ";
     }
+    canvas.width = 0;
+    canvas.height = 0;
+    page.cleanup();
   }
-
-  await task.destroy();
   return { kind: "pdf", text: text.replace(/\u00a0/g, " "), pdfSpans: spans };
+}
+
+async function readPdf(file: File): Promise<DocumentExtraction> {
+  const task = await openPdf(file, { fontExtraProperties: true });
+  try {
+    return await collectPdfText(await task.promise);
+  } finally {
+    await task.destroy();
+  }
 }
 
 export async function extractDocument(file: File) {
