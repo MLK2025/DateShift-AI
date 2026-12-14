@@ -43,11 +43,12 @@ Open the local URL printed in the terminal.
 ## Validation
 
 ```bash
-pnpm build
-node --test tests/docx-preview.test.mjs
+pnpm lint
+pnpm typecheck
+pnpm test
 ```
 
-The document-export, date-format, and figure-calculation regression tests run through `tsx` and are located in the `tests` directory.
+`pnpm test` builds the GitHub Pages version and runs the HTML, date, calculation, and document regression tests. The export tests verify the visible SAMPLE footer in Word and PDF.
 
 ## Deploy to GitHub Pages
 
