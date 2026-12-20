@@ -2,20 +2,15 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { PositionedPage } from "./lib/pdf-word-positioned";
-import { fontFamilyCss, wordFontKey } from "./lib/word-fonts";
+import { positionedTextBoxStyle, positionedTextRunStyle, wordFontKey } from "./lib/word-fonts";
 
 function PositionedWordPreview({ pages, families }: { pages: PositionedPage[]; families: Map<string, string> }) {
   return <div className="positioned-word-preview" aria-label="Converted Word pages">
     {pages.map((page, index) => <div key={index} className="positioned-word-page" style={{ width: `${page.width}pt`, height: `${page.height}pt` }}>
       {/* eslint-disable-next-line @next/next/no-img-element -- This browser-local image is embedded in the Word file. */}
       <img src={page.image} alt={page.text.length ? "" : `PDF page ${index + 1}`} />
-      {page.text.map((run, runIndex) => <div key={runIndex} className="positioned-word-text" style={{
-        left: `${run.x}pt`, top: `${run.y}pt`, width: `${run.width}pt`, height: `${run.height}pt`,
-        fontSize: `${run.size}pt`, lineHeight: `${run.height}pt`, fontFamily: fontFamilyCss(families.get(wordFontKey(run)) ?? run.font),
-        fontWeight: run.bold ? 700 : 400, fontStyle: run.italic ? "italic" : "normal", color: `#${run.color}`,
-        direction: run.rtl ? "rtl" : "ltr", textAlign: run.rtl ? "right" : "left", transform: `rotate(${run.rotation}deg)`,
-      }}>
-        <span style={{ transform: `scaleX(${run.stretch / 100})`, transformOrigin: run.rtl ? "right" : "left" }}>{run.text}</span>
+      {page.text.map((run, runIndex) => <div key={runIndex} className="positioned-word-text" style={positionedTextBoxStyle(run, families)}>
+        <span style={positionedTextRunStyle(run)}>{run.text}</span>
       </div>)}
     </div>)}
   </div>;

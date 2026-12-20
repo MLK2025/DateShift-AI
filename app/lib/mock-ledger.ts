@@ -1,5 +1,5 @@
 import { reconcileLedger, type Ledger } from "./ledger";
-import { seededInteger, type MockPattern } from "./mock-transactions";
+import { mockTransactionSerial, seededInteger, type MockPattern } from "./mock-transactions";
 
 const monthNames = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const monthShort = monthNames.map((month) => month.slice(0, 3));
@@ -69,17 +69,14 @@ function genericNarration(original: string, credit: boolean, random: (limit: num
   return { label: pick.texts[random(pick.texts.length)], channel: pick.channel };
 }
 
-function styledDescription(original: string, phrase: string, reference: string, channel: string, used: Set<string>) {
+function styledDescription(original: string, phrase: string, reference: string, channel: string) {
   const label = /[a-z]/i.test(original) ? matchCapitalization(phrase, original) : phrase;
-  let description = label;
-  if (original.includes(";")) description = original.split(";").length > 2
+  if (original.includes(";")) return original.split(";").length > 2
     ? `${label};${reference}; ${channel}` : `${label};${reference}`;
-  else if (original.includes("_")) description = `${reference}_${label}`;
-  else if (original.includes("/")) description = `${label}/${reference}`;
-  else if (original.includes(":")) description = `${label} : ${reference}`;
-  else if (/\d/.test(original) || used.has(label.toUpperCase())) description = `${label} ${reference}`;
-  used.add(description.toUpperCase());
-  return description;
+  if (original.includes("_")) return `${reference}_${label}`;
+  if (original.includes("/")) return `${label}/${reference}`;
+  if (original.includes(":")) return `${label} : ${reference}`;
+  return `${label} ${reference}`;
 }
 
 export function generateMockLedger(ledger: Ledger, pattern: MockPattern, companyName: string, batch: number) {
@@ -108,14 +105,12 @@ export function generateMockLedger(ledger: Ledger, pattern: MockPattern, company
   const zero = BigInt(0);
   const opening = BigInt(220000 + random(90000));
   let balance = opening;
-  const batchCode = String((batch % 99) + 1).padStart(2, "0");
-  const descriptions = new Set<string>();
   const transactions = rows.map((source, index) => {
-    const serial = `${batchCode}${String(index + 1).padStart(4, "0")}`;
+    const serial = mockTransactionSerial(batch, index);
     const dateStyle = parsedDates[index] ?? known[0];
     if (index < openingSlots) return {
       date: dateStyle.format(startDate), dateValue: startDate,
-      description: styledDescription(source.description, "Opening Bal", serial, "BAL", descriptions),
+      description: styledDescription(source.description, "Opening Bal", serial, "BAL"),
       reference: `BAL${serial}`, debit: zero, credit: zero, balance, category: "Opening balance",
     };
 
@@ -135,7 +130,7 @@ export function generateMockLedger(ledger: Ledger, pattern: MockPattern, company
     balance += credit - debit;
     return {
       date: dateStyle.format(date), dateValue: date,
-      description: isPayroll ? `${narration.label};${serial};` : styledDescription(source.description, narration.label, serial, narration.channel, descriptions),
+      description: isPayroll ? `${narration.label};${serial};` : styledDescription(source.description, narration.label, serial, narration.channel),
       reference: `${narration.channel}${serial}`, debit, credit, balance, category: isPayroll ? "Payroll" : isCredit ? "Credit" : "Debit",
     };
   });

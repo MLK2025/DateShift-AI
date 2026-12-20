@@ -4,7 +4,7 @@ import { dirname } from "node:path";
 import test from "node:test";
 import JSZip from "jszip";
 import { indexLedgerXml } from "../app/lib/ledger-docx";
-import { reconcileLedger } from "../app/lib/ledger";
+import { formatMoney, reconcileLedger } from "../app/lib/ledger";
 import { createSampleLedgerDocument } from "../app/lib/mock-ledger-docx";
 
 const require = createRequire(import.meta.url);
@@ -21,7 +21,7 @@ function table(rows: string[][]) {
 
 async function template(withFooter: boolean, withReference = true) {
   const zip = new JSZip();
-  const summaries = table([["Currency", "GHS"], ["Opening Balance", "100.00"], ["Closing Balance", "110.00"], ["Total Debits", "30.00"], ["Total Credits", "40.00"]]);
+  const summaries = table([["Currency", "GHS"], ["Opening Balance", "100.00"], ["Closing Balance", "110.00"], ["Debits", "30.00"], ["Credits", "40.00"]]);
   const headers = withReference
     ? ["Date", "Description", "Ref / Chq No.", "Value Date", "Debit", "Credit", "Balance"]
     : ["Transaction Date", "Value Date", "Transaction Description", "Debits", "Credits", "Balance"];
@@ -79,7 +79,8 @@ test("writes synthetic month-end payroll and reconciled figures into the templat
   const totals = reconcileLedger(ledger);
   assert.equal(totals.mismatches, 0);
   assert.equal(totals.closing, ledger.opening + totals.credit - totals.debit);
-  assert.equal(summaries.debit.length, 1);
+  assert.deepEqual(summaries.debit.map(({ textContent }) => textContent), [formatMoney(totals.debit)]);
+  assert.deepEqual(summaries.credit.map(({ textContent }) => textContent), [formatMoney(totals.credit)]);
   assert.equal(await zip.file("word/styles.xml")?.async("string"), "preserve this part");
   const footer = await zip.file("word/footer1.xml")?.async("string");
   assert.match(footer ?? "", /Original footer text[\s\S]*<w:t>SAMPLE<\/w:t>/);

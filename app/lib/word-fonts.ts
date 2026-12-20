@@ -1,3 +1,5 @@
+import type { PositionedText } from "./pdf-word-positioned";
+
 export type WordFont = { font: string; bold: boolean; italic: boolean };
 
 export const wordFontStyles = ["embedRegular", "embedBold", "embedItalic", "embedBoldItalic"] as const;
@@ -12,6 +14,20 @@ export function wordFontKey(font: WordFont) {
 
 export function fontFamilyCss(family: string) {
   return `"${family.replace(/[\\"]/g, "\\$&")}"`;
+}
+
+export function positionedTextBoxStyle(run: PositionedText, families: ReadonlyMap<string, string>) {
+  return {
+    left: `${run.x}pt`, top: `${run.y}pt`, width: `${run.width}pt`, height: `${run.height}pt`,
+    fontSize: `${run.size}pt`, lineHeight: `${run.height}pt`, fontFamily: fontFamilyCss(families.get(wordFontKey(run)) ?? run.font),
+    fontWeight: run.bold ? "700" : "400", fontStyle: run.italic ? "italic" : "normal", color: `#${run.color}`,
+    direction: run.rtl ? "rtl" as const : "ltr" as const, textAlign: run.rtl ? "right" as const : "left" as const,
+    transform: `rotate(${run.rotation}deg)`,
+  };
+}
+
+export function positionedTextRunStyle(run: PositionedText) {
+  return { transform: `scaleX(${run.stretch / 100})`, transformOrigin: run.rtl ? "right" : "left" };
 }
 
 // OOXML obfuscates the first 32 bytes with the font key in reverse byte order.

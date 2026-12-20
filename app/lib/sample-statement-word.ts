@@ -4,7 +4,10 @@ import { formatMoney, reconcileLedger } from "./ledger";
 import { templateDate } from "./mock-ledger";
 import { addSampleFooter } from "./sample-docx-footer";
 import { statementHeader, statementMetadata, statementReference, statementTime, statementTotals, type StatementSnapshot } from "./sample-statement";
-import { openWordDocument, replaceTextInRuns } from "./word-text";
+import { approvedFieldReplacements, detectStatementFields, detectTemplateStatementFields, fieldSegments, holderMatchesForProfile, planStatementTextLines, type StatementFieldReviewState } from "./statement-fields";
+import { applyStatementWordChanges } from "./statement-word-edits";
+import { readWordStatementBlocks, sourceMoneyLabel, wordBlocks, wordStatementBody, wordStatementParts } from "./uploaded-statement-source";
+import { indexWordText, openWordDocument, replaceTextInRuns } from "./word-text";
 
 const word = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -14,7 +17,7 @@ const escapeXml = (text: string) => text.replace(/[\p{Cc}\uFFFE\uFFFF]|[&<>]/gu,
 const paragraph = (text: string, bold = false, size = 20, align = "left") => `<w:p xmlns:w="${word}"><w:pPr><w:spacing w:after="65"/><w:jc w:val="${align}"/></w:pPr><w:r><w:rPr>${bold ? "<w:b/>" : ""}<w:sz w:val="${size}"/></w:rPr><w:t xml:space="preserve">${escapeXml(text)}</w:t></w:r></w:p>`;
 
 export async function readSampleStatementTemplate(file: File) {
-  const { xml } = await openWordDocument(file);
+  const { zip, xml } = await openWordDocument(file);
   const { ledger, cashRows } = indexLedgerXml(xml);
   if (cashRows.some(({ description }) => !description)) throw new Error("Choose a Word table with a Description or Narration column.");
   const times = cashRows.map((cells) => {
@@ -22,7 +25,8 @@ export async function readSampleStatementTemplate(file: File) {
     const match = text.match(/(?:^|[T ])((?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?)(?=\s|$)/);
     return match && statementTime(match[1]) ? match[1] : "";
   });
-  return { ledger, times };
+  const blocks = await readWordStatementBlocks(zip);
+  return { ledger, times, blocks, fields: detectTemplateStatementFields(blocks) };
 }
 
 type Metadata = ReturnType<typeof statementMetadata>;
@@ -37,16 +41,20 @@ const labels: Record<string, keyof Metadata> = {
   "salary paid": "salary_paid", "base payroll": "base_payroll", "allowances": "allowances", "reimbursements": "reimbursements", "deductions": "deductions",
 };
 
-function bindMetadata(xml: Document, meta: Metadata, applied: Set<keyof Metadata>, skip: Set<Element>) {
+const financialPlaceholders = new Set<keyof Metadata>([
+  "opening_balance", "closing_balance", "total_debits", "total_credits", "salary_paid", "base_payroll", "allowances", "reimbursements", "deductions",
+]);
+
+function bindMetadata(xml: Document, meta: Metadata, applied: Set<keyof Metadata>, skip: Set<Element>, holderResolved: boolean, placeholdersOnly = false) {
   const keyOf = (label: string) => {
     const key = label.trim().toLowerCase().replace(/[.:]+$/, "");
     return Object.hasOwn(labels, key) ? labels[key] : undefined;
   };
-  for (const row of Array.from(xml.getElementsByTagNameNS(word, "tr"))) {
+  for (const row of placeholdersOnly ? [] : Array.from(xml.getElementsByTagNameNS(word, "tr"))) {
     const cells = Array.from(row.getElementsByTagNameNS(word, "tc")).filter((cell) => cell.parentNode === row);
     if (cells.length !== 2 || skip.has(cells[1])) continue;
     const key = keyOf(cellText(cells[0]));
-    if (!key) continue;
+    if (!key || !meta[key].trim() || (key === "account_holder" && holderResolved)) continue;
     setLedgerCellText(cells[1], meta[key]);
     applied.add(key);
   }
@@ -65,14 +73,15 @@ function bindMetadata(xml: Document, meta: Metadata, applied: Set<keyof Metadata
     const placeholders = Array.from(text.matchAll(/\{\{\s*([a-z_]+)\s*\}\}/gi));
     for (const match of placeholders.reverse()) {
       const key = match[1].toLowerCase() as keyof Metadata;
-      if (!Object.hasOwn(meta, key)) continue;
+      if (placeholdersOnly && !financialPlaceholders.has(key)) continue;
+      if (!Object.hasOwn(meta, key) || (key === "account_holder" && !meta.account_holder.trim())) continue;
       replaceTextInRuns(runs, starts, match.index, match.index + match[0].length, meta[key]);
       applied.add(key);
     }
-    if (placeholders.length) continue;
+    if (placeholders.length || placeholdersOnly) continue;
     const inline = /^(\s*[^:]+:\s*)([\s\S]*)$/.exec(text);
     const key = inline && keyOf(inline[1]);
-    if (key && inline[2].trim()) {
+    if (key && meta[key].trim() && inline[2].trim() && (key !== "account_holder" || !holderResolved)) {
       replaceTextInRuns(runs, starts, inline[1].length, text.length, meta[key]);
       applied.add(key);
     }
@@ -92,7 +101,7 @@ function appendMissingMetadata(document: Document, snapshot: StatementSnapshot, 
   const extras = [
     ...statementHeader(snapshot),
     ...statementTotals(snapshot).filter(([label]) => !["Opening balance", "Closing balance", "Total debits", "Total credits"].includes(label)),
-  ].filter(([label]) => !applied.has(labels[label.toLowerCase()]));
+  ].filter(([label]) => label !== "Account holder" && !applied.has(labels[label.toLowerCase()]));
   if (snapshot.profile.symbol && !applied.has("currency_symbol") && applied.has("currency")) extras.push(["Currency symbol", snapshot.profile.symbol]);
   const before = body.firstChild;
   for (const [label, value] of extras) {
@@ -101,11 +110,27 @@ function appendMissingMetadata(document: Document, snapshot: StatementSnapshot, 
   }
 }
 
-async function populateTemplate(file: File, snapshot: StatementSnapshot) {
+async function populateTemplate(file: File, snapshot: StatementSnapshot, review?: StatementFieldReviewState) {
   const { zip, xml } = await openWordDocument(file);
   const { document, ledger, cashRows, summaries } = indexLedgerXml(xml);
   if (cashRows.length !== snapshot.rows.length || cashRows.some((row) => !row.description)) {
     throw new Error("The Word template and prepared statement have different transaction rows.");
+  }
+  const serializer = new XMLSerializer();
+  const parts = (await wordStatementParts(zip)).flatMap(({ part, xml }) => part === wordStatementBody
+    ? [{ part, data: document }] : xml ? [{ part, data: new DOMParser().parseFromString(xml, "application/xml") }] : []);
+  const approved = review ? approvedFieldReplacements(review, snapshot.profile, snapshot.reporting) : [];
+  const currencyChanges = new Set(approved.filter(({ field }) => field.field === "currency").map(({ value }) => value.toUpperCase()));
+  if (currencyChanges.size > 1) throw new Error("Use the same currency code for all approved currency fields.");
+  const cashCurrency = review ? [...currencyChanges][0] : snapshot.profile.currency;
+  const calculated = { opening: snapshot.opening, closing: snapshot.closing, debit: snapshot.debitTotal, credit: snapshot.creditTotal, salary: snapshot.salary.paid };
+  const derived = (review?.fields ?? []).flatMap((field) => Object.hasOwn(calculated, field.field) && !review?.edits[field.id]?.approved
+    ? [{ field, value: sourceMoneyLabel(calculated[field.field as keyof typeof calculated], field.original, cashCurrency ?? ledger.currency, false),
+      segments: fieldSegments(field) }] : []);
+  const reviewedChanges = Map.groupBy([...approved, ...derived].filter(({ field, value }) => value !== field.original), ({ field }) => field.part);
+  for (const { part, data } of parts) {
+    const changes = (reviewedChanges.get(part) ?? []).flatMap(({ value, segments }) => planStatementTextLines(segments, value));
+    if (changes.length) applyStatementWordChanges(indexWordText(data), changes);
   }
   const renderedDates = cashRows.map((cells, index) => {
     const row = snapshot.rows[index];
@@ -123,21 +148,27 @@ async function populateTemplate(file: File, snapshot: StatementSnapshot) {
     if (cells.valueDate) setLedgerCellText(cells.valueDate, templateDate(cellText(cells.valueDate))?.format(date) ?? label);
     return entry;
   });
-  writeLedgerAmounts(document, cashRows, summaries, { ...snapshot, transactions: snapshot.rows }, true, snapshot.profile.currency);
+  writeLedgerAmounts(document, cashRows, summaries, { ...snapshot, transactions: snapshot.rows }, true, cashCurrency);
   const meta = {
     ...statementMetadata(snapshot), opening_balance: formatMoney(snapshot.opening), closing_balance: formatMoney(snapshot.closing),
     total_debits: formatMoney(snapshot.debitTotal), total_credits: formatMoney(snapshot.creditTotal),
   };
   const applied = new Set<keyof Metadata>();
   const skip = new Set(cashRows.flatMap((row) => Object.values(row)));
-  bindMetadata(document, meta, applied, skip);
-  const serializer = new XMLSerializer();
-  for (const part of zip.file(/^word\/(?:header|footer)[^/]*\.xml$/i)) {
-    const data = new DOMParser().parseFromString(await part.async("string"), "application/xml");
-    bindMetadata(data, meta, applied, new Set());
-    zip.file(part.name, serializer.serializeToString(data));
+  const holder = meta.account_holder.trim();
+  const matches = !review && holder ? holderMatchesForProfile(detectStatementFields(parts.flatMap(({ part, data }) => wordBlocks(part, data)))) : [];
+  for (const { part, data } of parts) {
+    const existing = matches.filter((match) => match.part === part);
+    const changes = existing.filter(({ original }) => original !== holder).flatMap((match) => planStatementTextLines(fieldSegments(match), holder));
+    if (changes.length) applyStatementWordChanges(indexWordText(data), changes);
+    if (existing.length) applied.add("account_holder");
+    bindMetadata(data, meta, applied, part === wordStatementBody ? skip : new Set(), existing.length > 0, Boolean(review));
+    if (part !== wordStatementBody) zip.file(part, serializer.serializeToString(data));
   }
-  appendMissingMetadata(document, snapshot, applied);
+  if (!review && holder && !applied.has("account_holder")) {
+    throw new Error("No existing account name was detected in this Word template. Use Edit statement → Manual Find & Replace to target the original name.");
+  }
+  if (!review) appendMissingMetadata(document, snapshot, applied);
   const updated = indexLedgerXml(serializer.serializeToString(document));
   const totals = reconcileLedger(updated.ledger);
   if (totals.closing !== snapshot.closing || updated.ledger.opening !== snapshot.opening || totals.mismatches !== 0
@@ -174,8 +205,8 @@ function standaloneWord(snapshot: StatementSnapshot) {
   return { zip, document: new DOMParser().parseFromString(xml, "application/xml") };
 }
 
-export async function createSampleStatementWord(snapshot: StatementSnapshot, file?: File) {
-  const { zip, document } = file ? await populateTemplate(file, snapshot) : standaloneWord(snapshot);
+export async function createSampleStatementWord(snapshot: StatementSnapshot, file?: File, review?: StatementFieldReviewState) {
+  const { zip, document } = file ? await populateTemplate(file, snapshot, review) : standaloneWord(snapshot);
   await addSampleFooter(zip, document);
   zip.file("word/document.xml", new XMLSerializer().serializeToString(document));
   return {

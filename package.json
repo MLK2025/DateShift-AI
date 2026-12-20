@@ -17,14 +17,19 @@
     "db:generate": "drizzle-kit generate"
   },
   "dependencies": {
+    "@pdf-lib/fontkit": "1.1.1",
+    "@tesseract.js-data/eng": "1.0.0",
     "docx-preview": "^0.4.1",
     "drizzle-orm": "0.45.2",
+    "html2canvas": "1.4.1",
     "jszip": "^3.10.2",
     "mammoth": "^1.13.0",
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^6.5.438",
     "react": "19.2.6",
-    "react-dom": "19.2.6"
+    "react-dom": "19.2.6",
+    "tesseract.js": "7.0.0",
+    "tesseract.js-core": "7.0.0"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "1.37.1",

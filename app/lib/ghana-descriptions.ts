@@ -79,9 +79,11 @@ export function ghDescription(
   const serial = String(index + 1).padStart(6, "0");
   const tokens: Record<(typeof ghTokens)[number], string> = {
     date: row.date, month: months.format(new Date(`${row.date}T00:00:00Z`)),
-    account: `0000${serial}`, msisdn: `0000${serial}`,
+    account: `0000${serial}`, msisdn: `0001${serial}`,
     serial, reference: row.reference, company: company.trim() || "Example Company",
     party: parties[sequence % parties.length], location: locations[sequence % locations.length], merchant: merchants[sequence % merchants.length],
   };
-  return { description: selected.text.replace(/\{(\w+)\}/g, (_, key: keyof typeof tokens) => tokens[key]).trim(), category: selected.category };
+  const description = selected.text.replace(/\{(\w+)\}/g, (_, key: keyof typeof tokens) => tokens[key]).trim();
+  return { description: selected.text.includes("{reference}") ? description : `${description} ${row.reference}`.trim(),
+    reference: row.reference, category: selected.category };
 }

@@ -13,6 +13,9 @@ test("generates one distinct payroll credit on each completed calendar month end
   assert.equal(new Set(salary.map((row) => row.minorUnits)).size, 1);
   assert.equal(new Set(rows.map((row) => row.description)).size, rows.length);
   assert.equal(new Set(rows.map((row) => row.reference)).size, rows.length);
+  const references = [1, 2, 99, 100].flatMap((batch) => generateMockTransactions("salary", "Test Company", batch, sampleDate)
+    .map(({ reference }) => reference.split("-").at(-1)));
+  assert.equal(new Set(references).size, references.length);
   assert.ok(salary.every((row) => row.flow === "credit"));
   assert.ok(rows.every((row) => row.reference.startsWith("MOCK-") && row.description.startsWith("Mock Test Company") && row.minorUnits > 0));
 });

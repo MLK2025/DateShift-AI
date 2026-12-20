@@ -25,7 +25,7 @@ export function StatementCatalog({ mode, onMode, templates, excluded, onExcluded
       <label className="mock-field statement-mode"><span>Description preset</span><select value={mode} onChange={(event) => onMode(event.currentTarget.value as typeof mode)}>
         <option value="generic">Generic</option><option value="GH_BANKING">GH_BANKING</option>
       </select></label>
-      <p>GH_BANKING uses synthetic references and counterparties. Rows without an enabled template keep their generic descriptions.</p>
+      <p>GH_BANKING gives each generated transaction a unique synthetic reference. Use {"{reference}"} to place it in a template, or DateShift adds it at the end. Rows without an enabled template keep their current descriptions.</p>
       <fieldset className="statement-categories"><legend>Categories to generate</legend>
         {(["credit", "debit"] as const).map((flow) => <div key={flow}>
           <strong>{flow === "credit" ? "Credits" : "Debits"}</strong>

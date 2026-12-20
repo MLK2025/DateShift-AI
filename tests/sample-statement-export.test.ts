@@ -5,11 +5,13 @@ import { dirname, join, sep } from "node:path";
 import test from "node:test";
 import JSZip from "jszip";
 import { ghCatalog } from "../app/lib/ghana-descriptions";
-import { indexLedgerXml } from "../app/lib/ledger-docx";
+import { cellText, indexLedgerXml } from "../app/lib/ledger-docx";
 import { generateMockTransactions } from "../app/lib/mock-transactions";
 import { initialProfile, initialStatementSettings, prepareSampleStatement, sampleTransactionRow } from "../app/lib/sample-statement";
 import { createSampleStatementPdf } from "../app/lib/sample-statement-pdf";
 import { createSampleStatementWord, readSampleStatementTemplate } from "../app/lib/sample-statement-word";
+import { findManualFields } from "../app/lib/statement-fields";
+import { indexWordText } from "../app/lib/word-text";
 
 const require = createRequire(import.meta.url);
 const root = dirname(require.resolve("mammoth/package.json"));
@@ -19,7 +21,7 @@ const office = "http://schemas.openxmlformats.org/officeDocument/2006/relationsh
 const relationships = "http://schemas.openxmlformats.org/package/2006/relationships";
 const ns = "http://schemas.openxmlformats.org/package/2006/content-types";
 
-async function makeTemplate() {
+async function makeTemplate(holder: "placeholder" | "unlabeled" | "missing" = "placeholder") {
   const zip = new JSZip();
   const table = (rows: string[][]) => `<w:tbl>${rows.map((row) => `<w:tr>${row.map((cell) =>
     `<w:tc><w:tcPr><w:shd w:fill="E6EDF5"/></w:tcPr><w:p><w:r><w:t>${cell}</w:t></w:r></w:p></w:tc>`).join("")}</w:tr>`).join("")}</w:tbl>`;
@@ -32,9 +34,15 @@ async function makeTemplate() {
   zip.file("[Content_Types].xml", `<Types xmlns="${ns}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/><Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/></Types>`);
   zip.file("_rels/.rels", `<Relationships xmlns="${relationships}"><Relationship Id="rId1" Type="${office}/officeDocument" Target="word/document.xml"/></Relationships>`);
   zip.file("word/_rels/document.xml.rels", `<Relationships xmlns="${relationships}"><Relationship Id="rId1" Type="${office}/header" Target="header1.xml"/><Relationship Id="rId2" Type="${office}/footer" Target="footer1.xml"/></Relationships>`);
-  zip.file("word/header1.xml", `<w:hdr xmlns:w="${word}"><w:p><w:r><w:t>{{account_</w:t></w:r><w:r><w:t>holder}}</w:t></w:r></w:p><w:p><w:r><w:t>Reporting time: {{reporting_time}}</w:t></w:r></w:p></w:hdr>`);
+  const headerHolder = holder === "placeholder" ? "<w:p><w:r><w:t>{{account_</w:t></w:r><w:r><w:t>holder}}</w:t></w:r></w:p>" : "";
+  zip.file("word/header1.xml", `<w:hdr xmlns:w="${word}">${headerHolder}<w:p><w:r><w:t>Reporting time: {{reporting_time}}</w:t></w:r></w:p></w:hdr>`);
   zip.file("word/footer1.xml", `<w:ftr xmlns:w="${word}"><w:p><w:r><w:t>Original footer</w:t></w:r></w:p></w:ftr>`);
-  zip.file("word/document.xml", `<w:document xmlns:w="${word}" xmlns:r="${office}"><w:body>${summary}${rows}<w:sectPr><w:headerReference w:type="default" r:id="rId1"/><w:footerReference w:type="default" r:id="rId2"/><w:pgMar w:top="900" w:bottom="900" w:left="1000" w:right="1000" w:header="420" w:footer="420"/></w:sectPr></w:body></w:document>`);
+  const headingStyle = '<w:rPr><w:rFonts w:ascii="Arial"/><w:b/><w:sz w:val="42"/></w:rPr>';
+  const heading = holder === "unlabeled" ? `<w:p><w:pPr><w:spacing w:before="2500"/></w:pPr><w:r>${headingStyle}<w:t xml:space="preserve">FORMER DEMO </w:t></w:r><w:r>${headingStyle}<w:t>HOLDER</w:t></w:r></w:p>
+    <w:p><w:r><w:t>P O BOX XX123, ACCRA</w:t><w:tab/><w:t>ACCRA, 055 000 0000</w:t></w:r></w:p>
+    <w:p><w:r><w:t>E:</w:t><w:tab/><w:t>M: 055 000 0000</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Product : STANDARD SAVINGS</w:t></w:r></w:p>` : "";
+  zip.file("word/document.xml", `<w:document xmlns:w="${word}" xmlns:r="${office}"><w:body>${heading}${summary}${rows}<w:sectPr><w:headerReference w:type="default" r:id="rId1"/><w:footerReference w:type="default" r:id="rId2"/><w:pgMar w:top="900" w:bottom="900" w:left="1000" w:right="1000" w:header="420" w:footer="420"/></w:sectPr></w:body></w:document>`);
   return new File([await zip.generateAsync({ type: "arraybuffer" })], "test-template.docx");
 }
 
@@ -45,7 +53,7 @@ test("one approved snapshot updates template rows and headers and exports a stam
   const snapshot = prepareSampleStatement({
     rows: [
       { id: "c1", date: "2026-01-31", time: source.times[0], description: "Payroll", reference: "TX1001", category: "Payroll", flow: "credit", payroll: true, amount: BigInt(300), locked: false },
-      { id: "d1", date: "2026-01-31", time: source.times[1], description: "POS", reference: "TX1002", category: "POS", flow: "debit", payroll: false, amount: BigInt(100), locked: false },
+      { id: "d1", date: "2026-01-31", time: source.times[1], description: "POS", reference: "TX1001", category: "POS", flow: "debit", payroll: false, amount: BigInt(100), locked: false },
     ],
     edits: { d1: { locked: true, amount: "1.07" } }, opening: BigInt(1000),
     profile: { ...initialProfile, holder: "Demo Trading & Supply", bank: "Example Bank", accountNumber: "0000001001",
@@ -65,6 +73,9 @@ test("one approved snapshot updates template rows and headers and exports a stam
   assert.match(body, /w:fill="E6EDF5"/);
   assert.deepEqual(parsed.ledger.transactions.map(({ description, debit, credit, balance }) => [description, debit, credit, balance]),
     snapshot.rows.map(({ description, debit, credit, balance }) => [description, debit, credit, balance]));
+  assert.deepEqual(parsed.cashRows.map(({ reference }) => cellText(reference!)), snapshot.rows.map(({ reference }) => reference));
+  assert.equal(new Set(snapshot.rows.map(({ reference }) => reference)).size, snapshot.rows.length);
+  assert.ok(snapshot.rows.every(({ description, reference }) => description.includes(reference) && reference !== "TX1001"));
   const header = new DOMParser().parseFromString(await zip.file("word/header1.xml")!.async("string"), "application/xml").documentElement!.textContent;
   assert.match(header!, /Demo Trading & Supply/);
   assert.match(header!, /2026-03-01 20:10:54 GMT/);
@@ -115,5 +126,74 @@ test("one approved snapshot updates template rows and headers and exports a stam
       writeFile(join(qa, "sample-statement.docx"), Buffer.from(await standalone.blob.arrayBuffer())),
       writeFile(join(qa, "sample-statement.pdf"), Buffer.from(await multiPage.blob.arrayBuffer())),
     ]);
+  }
+});
+
+test("replaces an unlabeled bold account name in its original Word template position", async () => {
+  const sourceFile = await makeTemplate("unlabeled");
+  const snapshot = prepareSampleStatement({
+    rows: [
+      { id: "credit", date: "2026-01-31", time: "15:30:05", description: "Test credit", reference: "TX1", category: "Payroll", flow: "credit", payroll: true, amount: BigInt(300), locked: false },
+      { id: "debit", date: "2026-01-31", time: "09:15", description: "Test debit", reference: "TX2", category: "Debit", flow: "debit", payroll: false, amount: BigInt(100), locked: false },
+    ],
+    opening: BigInt(1000), edits: {}, profile: { ...initialProfile, holder: "MARTIN" },
+    reporting: { date: "2026-02-01", time: "14:30", timezone: "GMT" }, settings: initialStatementSettings,
+  });
+  const result = await createSampleStatementWord(snapshot, sourceFile);
+  const zip = await JSZip.loadAsync(await result.blob.arrayBuffer());
+  const xml = await zip.file("word/document.xml")!.async("string");
+  assert.doesNotMatch(xml, /Account holder:\s*MARTIN|FORMER DEMO|>HOLDER</);
+  assert.equal(xml.match(/>MARTIN</g)?.length, 1);
+  assert.match(xml, /w:before="2500"[\s\S]*<w:rFonts w:ascii="Arial"\/><w:b\/><w:sz w:val="42"\/>[\s\S]*>MARTIN<[\s\S]*P O BOX XX123, ACCRA/);
+  assert.match(xml, /Product : STANDARD SAVINGS/);
+  assert.match(await zip.file("word/footer1.xml")!.async("string"), />SAMPLE</);
+  await assert.rejects(createSampleStatementWord(snapshot, await makeTemplate("missing")), /No existing account name/);
+  const detected = await readSampleStatementTemplate(sourceFile);
+  const name = detected.fields.find(({ field }) => field === "holder");
+  const branch = detected.fields.find(({ field }) => field === "branch");
+  const [manual] = findManualFields(detected.blocks, "Original footer", detected.fields);
+  assert.equal(name?.original, "FORMER DEMO HOLDER");
+  assert.equal(branch?.original, "OLD BRANCH");
+  assert.ok(manual);
+
+  const review = { fields: [...detected.fields, manual], edits: {
+    [name!.id]: { approved: false, value: "REVIEWED DEMO NAME" },
+    [branch!.id]: { approved: false, value: "SKIPPED BRANCH" },
+    [manual.id]: { approved: true, value: "Approved footer edit" },
+  } };
+  const before = await createSampleStatementWord(snapshot, sourceFile, review);
+  const draft = await JSZip.loadAsync(await before.blob.arrayBuffer());
+  const draftBody = await draft.file("word/document.xml")!.async("string");
+  assert.match(draftBody, /FORMER DEMO/);
+  assert.doesNotMatch(draftBody, /REVIEWED DEMO NAME|MARTIN|SKIPPED BRANCH/);
+  assert.match(draftBody, /OLD BRANCH/);
+  assert.match(draftBody, /Test credit/);
+
+  const after = await createSampleStatementWord(snapshot, sourceFile, {
+    ...review, edits: { ...review.edits, [name!.id]: { ...review.edits[name!.id], approved: true } },
+  });
+  const approved = await JSZip.loadAsync(await after.blob.arrayBuffer());
+  const approvedBody = await approved.file("word/document.xml")!.async("string");
+  assert.match(indexWordText(approvedBody).text, /REVIEWED DEMO NAME/);
+  assert.doesNotMatch(approvedBody, /FORMER DEMO|SKIPPED BRANCH|Account holder:/);
+  assert.match(approvedBody, /OLD BRANCH/);
+  assert.equal(indexLedgerXml(approvedBody).ledger.currency, "USD");
+  assert.match(await approved.file("word/footer1.xml")!.async("string"), /Approved footer edit[\s\S]*>SAMPLE</);
+
+  const placeholderFile = await makeTemplate();
+  const parsed = await readSampleStatementTemplate(placeholderFile);
+  const placeholder = parsed.fields.find(({ original }) => original === "{{account_holder}}");
+  assert.equal(placeholder?.field, "holder");
+  const example = await createSampleStatementWord(snapshot, placeholderFile, { fields: parsed.fields, edits: {
+    [placeholder!.id]: { approved: true, value: "Approved placeholder" },
+  } });
+  const placeholderZip = await JSZip.loadAsync(await example.blob.arrayBuffer());
+  const placeholderHeader = await placeholderZip.file("word/header1.xml")!.async("string");
+  assert.match(new DOMParser().parseFromString(placeholderHeader, "application/xml").documentElement.textContent!, /Approved placeholder/);
+  assert.match(placeholderHeader, /\{\{reporting_time\}\}/);
+  const qa = process.env.DATESHIFT_STATEMENT_QA_DIR;
+  if (qa) {
+    await writeFile(join(qa, "unlabeled-heading-source.docx"), Buffer.from(await sourceFile.arrayBuffer()));
+    await writeFile(join(qa, "unlabeled-heading-result.docx"), Buffer.from(await result.blob.arrayBuffer()));
   }
 });

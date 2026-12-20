@@ -2,7 +2,7 @@ import { rebalanceUnits, type FigureStrategy } from "./figure-engine";
 import { ghDescription, type GhTemplate } from "./ghana-descriptions";
 import { formatMoney, parseMoney } from "./ledger";
 import { shiftParts } from "./month-shift";
-import type { MockFlow, MockTransaction } from "./mock-transactions";
+import { mockTransactionSerial, type MockFlow, type MockTransaction } from "./mock-transactions";
 
 const zero = BigInt(0);
 const maxMoney = BigInt("99999999999999999999");
@@ -11,6 +11,7 @@ const sum = (values: bigint[]) => values.reduce((total, amount) => total + amoun
 export const profileFields = {
   holder: "Account holder", street: "Street", area: "Area or suburb", digitalAddress: "Digital address",
   city: "City", region: "Region", bank: "Bank name", branch: "Branch", accountNumber: "Account number",
+  customerNumber: "Customer number", branchAddress: "Branch address", phone: "Phone", email: "Email",
   accountType: "Account type or product", currency: "Currency code", symbol: "Currency symbol",
   periodStart: "Statement start", periodEnd: "Statement end",
 } as const;
@@ -18,7 +19,7 @@ export const profileFields = {
 export type StatementProfile = Record<keyof typeof profileFields, string>;
 export const initialProfile: StatementProfile = {
   holder: "", street: "", area: "", digitalAddress: "", city: "", region: "", bank: "", branch: "",
-  accountNumber: "", accountType: "", currency: "GHS", symbol: "", periodStart: "", periodEnd: "",
+  accountNumber: "", customerNumber: "", branchAddress: "", phone: "", email: "", accountType: "", currency: "GHS", symbol: "", periodStart: "", periodEnd: "",
 };
 
 export type ReportingTime = { date: string; time: string; timezone: string };
@@ -161,6 +162,55 @@ function setGroupTotal(rows: StatementRow[], target: bigint, adjustable: (row: S
   changeable.forEach((row, index) => { row.amount = values[index]; });
 }
 
+const total = (rows: StatementRow[]) => sum(rows.map((row) => row.amount));
+const flexible = (row: StatementRow) => !row.locked && !row.payroll;
+
+function adjustForClosing(debits: StatementRow[], credits: StatementRow[], difference: bigint, debitTarget: bigint | null, creditTarget: bigint | null, strategy: FigureStrategy) {
+  if (difference === zero) return;
+  if (debitTarget !== null && creditTarget !== null) {
+    throw new Error("The specified opening balance, debit total, and credit total conflict with the closing target.");
+  }
+
+  const raiseClosing = difference > zero;
+  const increase = raiseClosing ? credits : debits;
+  const decrease = raiseClosing ? debits : credits;
+  const increaseTotal = total(increase);
+  const decreaseTotal = total(decrease);
+  const increaseRows = (raiseClosing ? creditTarget : debitTarget) === null ? increase.filter(flexible) : [];
+  const decreaseRows = (raiseClosing ? debitTarget : creditTarget) === null ? decrease.filter(flexible) : [];
+  const increaseRoom = increaseRows.length && increaseTotal < maxMoney ? maxMoney - increaseTotal : zero;
+  const decreaseRoom = strategy === "last" ? decreaseRows.at(-1)?.amount ?? zero : total(decreaseRows);
+  const magnitude = raiseClosing ? difference : -difference;
+  if (increaseRoom + decreaseRoom < magnitude) {
+    throw new Error("The closing target cannot be reached with these debit and credit constraints. Unlock eligible rows, change the adjustment method, or clear a side total.");
+  }
+
+  // Split the net change between the two sides. Clamp to what each side
+  // can contribute without changing locked rows or taking an amount below zero.
+  // Any odd minor unit goes to the side that increases.
+  const preferredIncrease = magnitude - magnitude / BigInt(2);
+  const minIncrease = magnitude > decreaseRoom ? magnitude - decreaseRoom : zero;
+  const increaseBy = preferredIncrease < minIncrease ? minIncrease : preferredIncrease > increaseRoom ? increaseRoom : preferredIncrease;
+  const decreaseBy = magnitude - increaseBy;
+  if (increaseBy) setGroupTotal(increase, increaseTotal + increaseBy, flexible, strategy, raiseClosing ? "Credit total" : "Debit total");
+  if (decreaseBy) setGroupTotal(decrease, decreaseTotal - decreaseBy, flexible, strategy, raiseClosing ? "Debit total" : "Credit total");
+}
+
+function allocateDescriptionReferences(rows: StatementRow[], edits: StatementInput["edits"], batch: number) {
+  const reserved = new Set(rows.flatMap(({ id, reference, description }) => [
+    reference.trim().toUpperCase(), ...((edits[id]?.description ?? description).toUpperCase().match(/\bTXN\d+\b/g) ?? []),
+  ]));
+  let sequence = 0;
+  const assigned = new Map<string, string>();
+  for (const row of rows) {
+    if (row.flow === "opening" || edits[row.id]?.description !== undefined) continue;
+    let reference: string;
+    do { reference = `TXN${mockTransactionSerial(batch, sequence++)}`; } while (reserved.has(reference));
+    assigned.set(row.id, reference);
+  }
+  return assigned;
+}
+
 export function prepareSampleStatement(input: StatementInput): StatementSnapshot {
   const { settings, edits } = input;
   const currency = input.profile.currency.trim().toUpperCase() || "GHS";
@@ -213,32 +263,21 @@ export function prepareSampleStatement(input: StatementInput): StatementSnapshot
   const closing = optionalAmount(settings.closing, "Closing target", currency, true);
   const debits = movements.filter((row) => row.flow === "debit");
   const credits = movements.filter((row) => row.flow === "credit");
-  const flexible = (row: StatementRow) => !row.locked && !row.payroll;
   const setTotal = (side: StatementRow[], target: bigint, label: string) => setGroupTotal(side, target, flexible, settings.strategy, label);
   if (debit !== null) setTotal(debits, debit, "Debit target");
   if (credit !== null) setTotal(credits, credit, "Credit target");
-  const total = (side: StatementRow[]) => sum(side.map((row) => row.amount));
   if (closing !== null) {
-    const difference = closing - (opening + total(credits) - total(debits));
-    if (difference !== zero) {
-      if (credit !== null && debit !== null) throw new Error("The specified opening balance, debit total, and credit total conflict with the closing target.");
-      // Prefer increasing the side that moves the balance toward its target.
-      // If that side has no adjustable rows, reduce the opposite side.
-      const canRaiseCredit = credit === null && credits.some(flexible);
-      const canRaiseDebit = debit === null && debits.some(flexible);
-      if (debit !== null || (credit === null && (difference > zero ? canRaiseCredit : !canRaiseDebit))) {
-        setTotal(credits, total(credits) + difference, "Credit total required by the closing target");
-      } else {
-        setTotal(debits, total(debits) - difference, "Debit total required by the closing target");
-      }
-    }
+    adjustForClosing(debits, credits, closing - (opening + total(credits) - total(debits)), debit, credit, settings.strategy);
   }
 
+  const descriptions = input.descriptions;
+  const references = descriptions && allocateDescriptionReferences(input.rows, edits, descriptions.batch);
   let balance = opening;
   const finalRows = rows.map((row, index) => {
-    const generated = input.descriptions && row.flow !== "opening" && edits[row.id]?.description === undefined
-      ? ghDescription(input.descriptions.templates, input.descriptions.excluded,
-        { ...row, flow: row.flow }, index, input.descriptions.batch, input.descriptions.company) : null;
+    const reference = references?.get(row.id);
+    const generated = descriptions && reference && row.flow !== "opening"
+      ? ghDescription(descriptions.templates, descriptions.excluded, { ...row, reference, flow: row.flow }, index, descriptions.batch, descriptions.company)
+      : null;
     const debit = row.flow === "debit" ? row.amount : zero;
     const credit = row.flow === "credit" ? row.amount : zero;
     balance += credit - debit;
@@ -246,6 +285,7 @@ export function prepareSampleStatement(input: StatementInput): StatementSnapshot
   });
   const debitTotal = total(debits);
   const creditTotal = total(credits);
+  if (closing !== null && balance !== closing) throw new Error("The recalculated transactions did not reach the closing target.");
   if ([opening, balance, debitTotal, creditTotal, base, ...finalRows.map((row) => row.balance)]
     .some((value) => value > maxMoney || value < -maxMoney)) {
     throw new Error("A statement amount exceeds the supported 18 digits before the decimal point.");

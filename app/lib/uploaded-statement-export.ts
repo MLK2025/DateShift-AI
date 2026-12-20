@@ -1,12 +1,13 @@
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { findDates, shiftDateLabel } from "./date-shifts";
 import { openPdf } from "./document-text";
-import { applyIndexedWordChanges, type DocumentChange } from "./document-export";
+import type { DocumentChange } from "./document-export";
 import { reconcileLedger } from "./ledger";
 import { cellText, indexLedgerXml, setLedgerCellText, writeLedgerAmounts } from "./ledger-docx";
 import { addSampleFooter } from "./sample-docx-footer";
 import { statementMonthShift, type ReportingTime, type StatementProfile, type StatementSettings, type StatementSnapshot } from "./sample-statement";
-import { fieldReplacement, parseStatementEntry, uploadedProfile, type FieldEdit } from "./statement-fields";
+import { approvedFieldReplacements, fieldSegments, parseStatementEntry, planStatementTextLines, uploadedProfile, type FieldEdit, type FieldSegment, type StatementField } from "./statement-fields";
+import { applyStatementWordChanges } from "./statement-word-edits";
 import { sourceMoneyLabel, wordStatementBody, wordStatementParts, type PdfCell, type UploadedStatement } from "./uploaded-statement-source";
 import { indexWordText, openWordDocument } from "./word-text";
 import { writeUploadedPdf, type PdfStatementChange } from "./uploaded-statement-pdf";
@@ -14,7 +15,7 @@ import { writeUploadedPdf, type PdfStatementChange } from "./uploaded-statement-
 const word = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const docxMime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 type Shift = Pick<StatementSettings, "shiftMonths" | "preserveMonthEnd">;
-type PlannedChange = DocumentChange & { part: string };
+type PlannedChange = DocumentChange & { part: string; collapse?: boolean; metadata?: boolean; group?: NonNullable<PdfStatementChange["group"]> };
 type StatementExportPlan = { source: UploadedStatement; snapshot: StatementSnapshot | null; changes: PlannedChange[]; shift: Shift; currency: string };
 
 export function planUploadedStatement(
@@ -25,34 +26,45 @@ export function planUploadedStatement(
   const { profile, reporting } = uploadedProfile(inputProfile, inputReporting, shift, snapshot);
   let currency = source.ledger?.currency || source.fields.find((field) => field.field === "currency")?.original.toUpperCase() || "GHS";
   const changes: PlannedChange[] = [];
-  for (const field of source.fields) {
-    const edit = edits[field.id];
-    if (!edit?.approved) continue;
-    const updated = (edit.value ?? fieldReplacement(field, profile, reporting)).trim();
-    if (!updated) throw new Error(`Enter a replacement for “${field.original}” or skip that occurrence.`);
-    if (field.field === "currency") {
-      if (!/^[A-Z]{3}$/i.test(updated)) throw new Error("Use a three-letter currency code.");
-      currency = updated.toUpperCase();
-    }
-    if (updated !== field.original) changes.push({ part: field.part, original: field.original, sourceIndex: field.start, updated, selected: true });
+  const occupied = new Map<string, FieldSegment[]>();
+  const overlaps = (part: string, start: number, length: number) => occupied.get(part)?.some((piece) =>
+    start < piece.start + piece.original.length && piece.start < start + length);
+  const addMetadata = (part: string, segments: FieldSegment[], value: string, field: StatementField) => {
+    const lines = planStatementTextLines(segments, value);
+    segments.forEach((piece, index) => {
+      if (overlaps(part, piece.start, piece.original.length)) throw new Error("Two approved fields overlap. Skip one of those matches before exporting.");
+      const used = occupied.get(part) ?? [];
+      used.push(piece);
+      occupied.set(part, used);
+      changes.push({ part, ...lines[index],
+        group: source.kind === "pdf" && (segments.length > 1 || /\r?\n/.test(value) || ["holder", "street", "branchAddress"].includes(field))
+          ? { value, index, key: `${part}:${segments[0].start}`, suffix: piece.suffix } : undefined });
+    });
+  };
+  for (const { field, value, segments } of approvedFieldReplacements({ fields: source.fields, edits }, profile, reporting)) {
+    if (field.field === "currency") currency = value.toUpperCase();
+    addMetadata(field.part, segments, value, field.field);
   }
   const summary = snapshot && { opening: snapshot.opening, closing: snapshot.closing,
     debit: snapshot.debitTotal, credit: snapshot.creditTotal, salary: snapshot.salary.paid };
   for (const field of source.fields) {
     if (!summary || !Object.hasOwn(summary, field.field) || edits[field.id]?.approved) continue;
     const updated = sourceMoneyLabel(summary[field.field as keyof typeof summary], field.original, currency, false);
-    if (updated !== field.original) changes.push({ part: field.part, original: field.original, sourceIndex: field.start, updated, selected: true });
+    if (updated !== field.original) changes.push({ part: field.part, original: field.original, sourceIndex: field.start, updated, selected: true,
+      metadata: source.kind === "pdf" && (field.field === "debit" || field.field === "credit") });
   }
   if (months) {
+    const metadataByPart = Map.groupBy(source.fields.flatMap(fieldSegments), ({ block }) => block.part);
     for (const block of source.blocks) {
       // The ledger writer owns posting/value dates. Reporting fields remain
       // individually reviewable even when other dates are shifted.
       if (snapshot && (source.kind === "pdf" ? source.pdf?.slots.some((row) => Object.values(row).some((cell) => cell.start === block.start)) : block.part === wordStatementBody && block.row)) continue;
-      const existing = source.fields.filter((field) => field.part === block.part && field.start >= block.start && field.start < block.start + block.text.length);
+      const known = metadataByPart.get(block.part) ?? [];
       for (const date of findDates(block.text, { months: Math.abs(months), direction: months < 0 ? "backward" : "forward",
         amount: months, excludeTerms: [], includeTerms: [], preserveMonthEnd: shift.preserveMonthEnd, summary: "" }).dates) {
         const sourceIndex = date.sourceIndex + block.start;
-        if (!date.selected || existing.some((field) => sourceIndex < field.start + field.original.length && sourceIndex + date.original.length > field.start)) continue;
+        if (!date.selected || overlaps(block.part, sourceIndex, date.original.length)
+          || known.some((field) => sourceIndex < field.start + field.original.length && sourceIndex + date.original.length > field.start)) continue;
         changes.push({ ...date, part: block.part, sourceIndex, kind: "date" });
       }
     }
@@ -93,9 +105,7 @@ async function exportWord(plan: StatementExportPlan) {
     if (!xmlPart) continue;
     const changes = plan.changes.filter((change) => change.part === part);
     const indexed = indexWordText(part === wordStatementBody && ledger ? ledger.document : xmlPart);
-    if (applyIndexedWordChanges(indexed, changes) !== changes.length) {
-      throw new Error("A reviewed field spans an unsupported Word text boundary. Skip that match and prepare the preview again.");
-    }
+    applyStatementWordChanges(indexed, changes);
     if (part === wordStatementBody) mainDocument = indexed.document;
     else if (changes.length) zip.file(part, serializer.serializeToString(indexed.document));
   }
@@ -129,7 +139,7 @@ async function exportWord(plan: StatementExportPlan) {
 
 function pdfChanges(plan: StatementExportPlan) {
   const changes: PdfStatementChange[] = plan.changes.map((value) => ({
-    start: value.sourceIndex, original: value.original, updated: value.updated,
+    start: value.sourceIndex, original: value.original, updated: value.updated, group: value.group, metadata: value.metadata,
   }));
   const { snapshot, source, currency } = plan;
   if (!snapshot || !source.pdf) return changes;
@@ -153,14 +163,16 @@ function pdfChanges(plan: StatementExportPlan) {
   return changes;
 }
 
-export async function exportUploadedStatement(plan: StatementExportPlan, pdf?: PDFDocumentProxy) {
+export async function exportUploadedStatement(plan: StatementExportPlan, pdf?: PDFDocumentProxy, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   const { source } = plan;
   const fileName = `${source.file.name.replace(/(?:-SAMPLE)?\.(docx|pdf)$/i, "")}-SAMPLE.${source.kind}`;
   if (source.kind === "docx") return { blob: await exportWord(plan), fileName };
   const task = pdf ? null : await openPdf(source.file);
   try {
     const document = pdf ?? await task!.promise;
-    return { blob: await writeUploadedPdf(source.file, document, source.pdf!.extraction, pdfChanges(plan)), fileName };
+    signal?.throwIfAborted();
+    return { blob: await writeUploadedPdf(source.file, document, source.pdf!.extraction, pdfChanges(plan), signal), fileName };
   } finally {
     await task?.destroy();
   }

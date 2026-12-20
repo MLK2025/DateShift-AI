@@ -2,6 +2,7 @@ import type JSZip from "jszip";
 import { extractDocument, type DocumentExtraction, type PdfTextSpan } from "./document-text";
 import { formatMoney, parseMoney, type LedgerTransaction } from "./ledger";
 import { cellText, headerColumns, indexLedgerXml } from "./ledger-docx";
+import type { PdfOcrOptions } from "./pdf-ocr";
 import { detectStatementFields, parseStatementEntry, type StatementFieldMatch, type TextBlock } from "./statement-fields";
 import type { StatementRow } from "./sample-statement";
 import { indexWordText, openWordDocument } from "./word-text";
@@ -41,25 +42,53 @@ export async function wordStatementParts(zip: JSZip) {
 }
 
 function ancestor(element: Element | null, name: string) {
-  for (let node = element; node; node = node.parentElement) if (node.localName === name) return node;
+  for (let node: Node | null = element; node?.nodeType === 1; node = node.parentNode) {
+    if ((node as Element).localName === name) return node as Element;
+  }
   return null;
 }
 
-function wordBlocks(part: string, xml: string) {
+function elementChildren(parent: Element, name: string) {
+  return Array.from(parent.childNodes).filter((child): child is Element => child.nodeType === 1 && (child as Element).localName === name);
+}
+
+export function wordBlocks(part: string, xml: string | Document) {
   const { paragraphs, text } = indexWordText(xml);
   const rows = new Map<Element, string>();
+  const tables = new Map<Element, number>();
+  const ledgerTables = new Map<Element, ReturnType<typeof headerColumns>>();
+  const mainBody = part === main;
   const location = part === main ? "Document body" : `Word ${part.replace(/^.*\//, "").replace(/\.xml$/i, "")}`;
   return paragraphs.map((group): TextBlock => {
-    const cell = ancestor(group.nodes[0]?.parentElement ?? null, "tc");
-    const row = cell?.parentElement;
+    const cell = ancestor(group.owner, "tc");
+    const row = ancestor(cell, "tr");
+    const table = ancestor(row, "tbl");
+    const cells = row ? elementChildren(row, "tc") : [];
     if (row && !rows.has(row)) rows.set(row, `${part}:row${rows.size}`);
+    if (table && !tables.has(table)) tables.set(table, tables.size);
+    if (table && !ledgerTables.has(table)) {
+      const head = elementChildren(table, "tr").slice(0, 8).map((entry) => headerColumns(elementChildren(entry, "tc").map(cellText))).find(Boolean);
+      ledgerTables.set(table, head ?? null);
+    }
+    const ledger = table && ledgerTables.get(table);
+    const transaction = Boolean(ledger && cells[ledger.date] && parseStatementEntry(cellText(cells[ledger.date]))
+      && cells[ledger.balance] && parseMoney(cellText(cells[ledger.balance])) !== null);
     return {
       part, start: group.start, text: text.slice(group.start, group.end),
       location: row ? `${location} · table row ${Number(rows.get(row)?.split("row").at(-1)) + 1}` : location,
       row: row ? rows.get(row) : undefined,
-      column: row ? Array.from(row.children).filter((child) => child.localName === "tc").indexOf(cell!) : undefined,
+      column: row ? cells.indexOf(cell!) : undefined, table: table ? tables.get(table) : undefined,
+      page: mainBody && group.page > 1 ? group.page : mainBody && paragraphs.at(-1)!.page > 1 ? 1 : undefined,
+      bold: group.nodes.some((node) => Array.from(node.parentNode?.childNodes ?? []).some((property) =>
+        (property as Element).localName === "rPr" && Array.from(property.childNodes).some((style) =>
+          (style as Element).localName === "b" && !/^(?:0|false|off)$/.test((style as Element).getAttribute("w:val") ?? "")))),
+      transaction,
     };
   });
+}
+
+export async function readWordStatementBlocks(zip: JSZip) {
+  return (await wordStatementParts(zip)).flatMap(({ part, xml }) => xml ? wordBlocks(part, xml) : []);
 }
 
 export function sourceTransaction(row: LedgerTransaction, index: number, reference = "", time = ""): StatementRow {
@@ -80,37 +109,51 @@ export function indexPdfStatement(source: DocumentExtraction) {
   const spanIndex: PdfTextSpan[] = [];
   let text = "";
   const pages = Map.groupBy(source.pdfSpans, (span) => span.pageNumber);
+  const position = (span: PdfTextSpan) => span.layout ?? span;
   for (const [page, spans] of pages) {
     const rows: PdfTextSpan[][] = [];
-    const horizontal = spans.filter((span) => Math.abs(span.rotation) <= 1 && span.text.trim());
-    for (const span of horizontal.sort((a, b) => b.y - a.y || a.x - b.x)) {
+    const horizontal = spans.filter((span) => Math.abs(position(span).rotation) <= 1 && span.text.trim());
+    for (const span of horizontal.sort((a, b) => position(b).y - position(a).y || position(a).x - position(b).x)) {
       const last = rows.at(-1);
-      if (last && Math.abs(last[0].y - span.y) <= Math.min(3, span.height * .31)) last.push(span);
+      const tolerance = span.ocr ? 4 : Math.min(3, span.height * .31);
+      if (last && Math.abs(position(last[0]).y - position(span).y) <= tolerance) last.push(span);
       else rows.push([span]);
     }
     // Keep rotated and decorative text in the index so untouched fragments
     // retain a searchable text layer on a changed page.
-    for (const span of spans.filter((span) => Math.abs(span.rotation) > 1 && span.text.trim())) rows.push([span]);
+    for (const span of spans.filter((span) => Math.abs(position(span).rotation) > 1 && span.text.trim())) rows.push([span]);
     for (const [index, row] of rows.entries()) {
       const line: PdfCell[] = [];
-      for (const span of row.sort((a, b) => a.x - b.x)) {
+      for (const span of row.sort((a, b) => position(a).x - position(b).x)) {
+        const { x, y, rotation } = position(span);
         const last = line.at(-1);
-        const gap = last ? span.x - last.right : Infinity;
+        const gap = last ? x - last.right : Infinity;
         const join = last && gap <= Math.max(5, span.height * .65);
-        text += join ? (/\s$/.test(last.text) || /^\s/.test(span.text) || gap < .8 ? "" : " ") : "\n";
+        text += join ? (/\s$/.test(last.text) || /^\s/.test(span.text) || (!span.ocr && gap < .8) ? "" : " ") : "\n";
         const start = text.length;
         const value = span.text.replace(/\u00a0/g, " ");
         text += value;
         spanIndex.push({ ...span, start, end: text.length, text: value });
         if (join) {
           last.text = text.slice(last.start);
-          last.right = Math.max(last.right, span.x + span.width);
+          last.right = Math.max(last.right, x + span.width);
+          if (span.ocr) last.ocrConfidence = Math.min(last.ocrConfidence ?? 100, span.ocr.confidence);
+          last.bold ||= span.bold;
         } else {
           line.push({ part: pdfStatementPart, start, text: value, location: `PDF page ${page}`, row: `${page}:${index}`,
-            column: line.length, page, x: span.x, y: span.y, height: span.height, right: span.x + span.width, rotation: span.rotation });
+            column: line.length, page, pageHeight: span.pageHeight, bold: span.bold, x, y, height: span.height, right: x + span.width, rotation, ocrConfidence: span.ocr?.confidence });
         }
       }
       lines.push(line);
+    }
+  }
+  let page = 0;
+  let table = false;
+  for (const line of lines) {
+    if (line[0]?.page !== page) { page = line[0]?.page ?? 0; table = false; }
+    if (headerColumns(line.map((cell) => cell.text.trim()))) { table = true; continue; }
+    if (table && line.length > 2 && /^\d/.test(line[0].text.trim()) && parseStatementEntry(line[0].text)) {
+      for (const cell of line) cell.transaction = true;
     }
   }
   return { lines, extraction: { ...source, text, pdfSpans: spanIndex } };
@@ -130,14 +173,17 @@ function findPdfRows(lines: PdfCell[][], fields: StatementFieldMatch[]) {
     if (!columns || !line.length || Math.abs(line[0].rotation) > 1) continue;
     const boundaries = anchors.slice(1).map((cell, index) => (anchors[index].right + cell.x) / 2);
     const byColumn = new Map<number, PdfCell>();
+    const ambiguous = new Set<number>();
     for (const cell of line) {
       const found = boundaries.findIndex((boundary) => (cell.x + cell.right) / 2 < boundary);
       const column = found < 0 ? anchors.length - 1 : found;
+      if (ambiguous.has(column)) continue;
       const prior = byColumn.get(column);
       if (prior) {
         // Two independently spaced strings in one slot cannot be rewritten as
         // one reliably positioned value.
         byColumn.delete(column);
+        ambiguous.add(column);
       } else byColumn.set(column, cell);
     }
     const date = byColumn.get(columns.date);
@@ -148,6 +194,9 @@ function findPdfRows(lines: PdfCell[][], fields: StatementFieldMatch[]) {
     };
     const balance = cash(columns.balance);
     if (!date || !dateValue) continue;
+    if ([columns.debit, columns.credit, columns.balance].some((column) => ambiguous.has(column))) {
+      throw new Error("A PDF transaction has multiple values in one amount column. Account fields can still be edited.");
+    }
     if (!byColumn.has(columns.balance) || balance === null) {
       if (byColumn.has(columns.debit) || byColumn.has(columns.credit)) throw new Error("A PDF transaction balance could not be identified. Account fields can still be edited.");
       continue;
@@ -180,10 +229,10 @@ function findPdfRows(lines: PdfCell[][], fields: StatementFieldMatch[]) {
   return { rows, currency, opening: explicitOpening ?? firstBalance.opening, slots };
 }
 
-export async function inspectUploadedStatement(file: File, extracted?: DocumentExtraction): Promise<UploadedStatement> {
+export async function inspectUploadedStatement(file: File, extracted?: DocumentExtraction, options: PdfOcrOptions = { mode: "auto" }): Promise<UploadedStatement> {
   if (/\.docx$/i.test(file.name)) {
     const { zip, xml } = await openWordDocument(file);
-    const blocks = (await wordStatementParts(zip)).flatMap(({ part, xml }) => xml ? wordBlocks(part, xml) : []);
+    const blocks = await readWordStatementBlocks(zip);
     const fields = detectStatementFields(blocks);
     try {
       const { ledger, cashRows, summaries } = indexLedgerXml(xml);
@@ -199,9 +248,9 @@ export async function inspectUploadedStatement(file: File, extracted?: DocumentE
       return { kind: "docx", file, blocks, fields, ledger: null, ledgerMessage: error instanceof Error ? error.message : "" };
     }
   }
-  const { lines, extraction } = indexPdfStatement(extracted ?? await extractDocument(file));
+  const { lines, extraction } = indexPdfStatement(extracted ?? await extractDocument(file, options));
   const blocks = lines.flat();
-  if (!blocks.length) throw new Error("This PDF has no selectable text. Run OCR before editing its statement fields.");
+  if (!blocks.length) throw new Error("No readable text was found in this PDF. Try a clearer, upright scan.");
   const fields = detectStatementFields(blocks);
   try {
     const { slots, ...ledger } = findPdfRows(lines, fields);

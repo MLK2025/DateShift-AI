@@ -1,4 +1,5 @@
 import type { PDFDocumentProxy } from "pdfjs-dist";
+import type { OcrReader, PdfOcrOptions } from "./pdf-ocr";
 
 export type PdfColor = {
   red: number;
@@ -8,6 +9,7 @@ export type PdfColor = {
 
 export type PdfTextSpan = {
   pageNumber: number;
+  pageHeight?: number;
   start: number;
   end: number;
   text: string;
@@ -16,9 +18,12 @@ export type PdfTextSpan = {
   width: number;
   height: number;
   rotation: number;
+  layout?: { x: number; y: number; rotation: number };
+  ocr?: { confidence: number; above: number; below: number; fontSize?: number };
   backgroundColor?: PdfColor;
   textColor?: PdfColor;
   fontName?: string;
+  fontId?: string;
   fontFamily?: string;
   bold?: boolean;
   italic?: boolean;
@@ -28,6 +33,7 @@ export type DocumentExtraction = {
   kind: "docx" | "pdf";
   text: string;
   pdfSpans: PdfTextSpan[];
+  ocrPages?: number[];
 };
 
 type PdfTextItem = {
@@ -43,7 +49,7 @@ function colorDistance(first: PdfColor, second: PdfColor) {
   return Math.hypot(first.red - second.red, first.green - second.green, first.blue - second.blue);
 }
 
-function sampledColorStyle(context: CanvasRenderingContext2D, x: number, baselineY: number, width: number, height: number) {
+export function sampledColorStyle(context: CanvasRenderingContext2D, x: number, baselineY: number, width: number, height: number) {
   const padding = 3;
   const left = Math.max(0, Math.floor(x) - padding);
   const top = Math.max(0, Math.floor(baselineY - height) - padding);
@@ -126,20 +132,23 @@ export async function openPdf(file: File, options?: { fontExtraProperties?: bool
   });
 }
 
-export async function collectPdfText(pdf: PDFDocumentProxy): Promise<DocumentExtraction> {
+type PdfPage = Awaited<ReturnType<PDFDocumentProxy["getPage"]>>;
+type PdfContent = Awaited<ReturnType<PdfPage["getTextContent"]>>;
+
+async function readNativePdfPage(page: PdfPage, content: PdfContent, signal?: AbortSignal) {
   const spans: PdfTextSpan[] = [];
   let text = "";
-
-  for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
-    if (text) text += "\n\n";
-    const page = await pdf.getPage(pageNumber);
-    const content = await page.getTextContent();
-    const viewport = page.getViewport({ scale: 1 });
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.ceil(viewport.width);
-    canvas.height = Math.ceil(viewport.height);
-    const context = canvas.getContext("2d", { willReadFrequently: true });
-    if (context) await page.render({ canvas, viewport }).promise;
+  const viewport = page.getViewport({ scale: 1 });
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.ceil(viewport.width);
+  canvas.height = Math.ceil(viewport.height);
+  const context = canvas.getContext("2d", { willReadFrequently: true });
+  const render = context && page.render({ canvas, viewport });
+  const cancel = () => { if (render) render.cancel(); };
+  signal?.addEventListener("abort", cancel, { once: true });
+  try {
+    if (render) await render.promise;
+    signal?.throwIfAborted();
 
     for (const item of content.items as PdfTextItem[]) {
       if (!item.str) continue;
@@ -154,8 +163,9 @@ export async function collectPdfText(pdf: PDFDocumentProxy): Promise<DocumentExt
         ? page.commonObjs.get(item.fontName) as { name?: string; bold?: boolean; italic?: boolean } : undefined;
       const start = text.length;
       text += item.str;
+      const rotation = Math.atan2(transform[1] ?? 0, transform[0] ?? 1) * 180 / Math.PI;
       spans.push({
-        pageNumber,
+        pageNumber: page.pageNumber,
         start,
         end: text.length,
         text: item.str,
@@ -163,8 +173,11 @@ export async function collectPdfText(pdf: PDFDocumentProxy): Promise<DocumentExt
         y,
         width,
         height,
-        rotation: Math.atan2(transform[1] ?? 0, transform[0] ?? 1) * 180 / Math.PI,
+        rotation,
+        pageHeight: viewport.height,
+        layout: { x: viewportX, y: viewport.height - viewportY, rotation: ((rotation - page.rotate + 540) % 360) - 180 },
         fontName: info?.name,
+        fontId: item.fontName,
         fontFamily: item.fontName ? content.styles[item.fontName]?.fontFamily : undefined,
         bold: info?.bold,
         italic: info?.italic,
@@ -172,25 +185,72 @@ export async function collectPdfText(pdf: PDFDocumentProxy): Promise<DocumentExt
       });
       text += item.hasEOL ? "\n" : " ";
     }
+    return { text, spans };
+  } finally {
+    signal?.removeEventListener("abort", cancel);
     canvas.width = 0;
     canvas.height = 0;
-    page.cleanup();
   }
-  return { kind: "pdf", text: text.replace(/\u00a0/g, " "), pdfSpans: spans };
 }
 
-async function readPdf(file: File): Promise<DocumentExtraction> {
+export async function collectPdfText(pdf: PDFDocumentProxy, options?: PdfOcrOptions): Promise<DocumentExtraction> {
+  const spans: PdfTextSpan[] = [];
+  const ocrPages: number[] = [];
+  let reader: OcrReader | undefined;
+  let text = "";
+  const append = (result: { text: string; spans: PdfTextSpan[] }) => {
+    if (!result.text) return;
+    if (text) text += "\n\n";
+    for (const span of result.spans) spans.push({ ...span, start: span.start + text.length, end: span.end + text.length });
+    text += result.text;
+  };
+
+  try {
+    for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
+      options?.signal?.throwIfAborted();
+      options?.onProgress?.({ page: pageNumber, pages: pdf.numPages, stage: "reading" });
+      const page = await pdf.getPage(pageNumber);
+      try {
+        const content = await page.getTextContent();
+        options?.signal?.throwIfAborted();
+        const nativeCharacters = (content.items as PdfTextItem[]).map((item) => item.str ?? "").join(" ")
+          .replace(/\bSAMPLE\b|\bpage\s+\d+(?:\s+of\s+\d+)?\b/gi, "").match(/[\p{L}\p{N}]/gu)?.length ?? 0;
+        if (options && (options.mode === "all" || nativeCharacters < 20)) {
+          const report = (fraction: number) => options.onProgress?.({ page: pageNumber, pages: pdf.numPages, stage: "recognizing", fraction });
+          report(0);
+          const { recognizePdfPage } = await import("./pdf-ocr");
+          reader ??= await (options.createReader ?? (await import("./pdf-ocr-worker")).createOcrReader)(options.signal);
+          const result = await recognizePdfPage(page, reader, report, options.signal, options.matchFonts);
+          options.signal?.throwIfAborted();
+          if (result.spans.length) {
+            ocrPages.push(pageNumber);
+            append(result);
+            continue;
+          }
+        }
+        append(await readNativePdfPage(page, content, options?.signal));
+      } finally {
+        page.cleanup();
+      }
+    }
+  } finally {
+    await reader?.close();
+  }
+  return { kind: "pdf", text: text.replace(/\u00a0/g, " "), pdfSpans: spans, ocrPages };
+}
+
+async function readPdf(file: File, options?: PdfOcrOptions): Promise<DocumentExtraction> {
   const task = await openPdf(file, { fontExtraProperties: true });
   try {
-    return await collectPdfText(await task.promise);
+    return await collectPdfText(await task.promise, options);
   } finally {
     await task.destroy();
   }
 }
 
-export async function extractDocument(file: File) {
+export async function extractDocument(file: File, options?: PdfOcrOptions) {
   const extension = extensionOf(file.name);
   if (extension === "docx") return readDocx(file);
-  if (extension === "pdf") return readPdf(file);
+  if (extension === "pdf") return readPdf(file, options);
   throw new Error("This private mode supports .docx and .pdf files. Save older .doc files as .docx first.");
 }

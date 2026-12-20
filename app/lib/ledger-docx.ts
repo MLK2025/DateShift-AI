@@ -1,5 +1,5 @@
 import JSZip from "jszip";
-import { formatMoney, parseMoney, type Ledger, type LedgerProjection, type LedgerTransaction } from "./ledger";
+import { formatMoney, parseMoney, transactionSummaryDirection, type Ledger, type LedgerProjection, type LedgerTransaction } from "./ledger";
 import { openWordDocument, replaceTextInRuns } from "./word-text";
 import type { DocumentChange } from "./document-export";
 
@@ -84,6 +84,17 @@ export function indexLedgerXml(xml: string) {
   const summaries: Summary = { opening: [], closing: [], debit: [], credit: [] };
   for (const [key, label] of Object.entries(summaryLabels) as [keyof Summary, RegExp][]) {
     summaries[key] = summaryRows.filter(({ values }) => label.test(values[0])).map(({ cells }) => cells[1]);
+  }
+  for (const rows of tables) {
+    const totals = rows.flatMap(({ cells, values: [label, value] }) => {
+      const direction = cells.length === 2 && transactionSummaryDirection(label);
+      return direction && parseMoney(value, currency) !== null ? [{ direction, cell: cells[1] } as const] : [];
+    });
+    // A bare Credits or Debits label also occurs outside the statement summary.
+    if (new Set(totals.map(({ direction }) => direction)).size !== 2) continue;
+    for (const { direction, cell } of totals) {
+      if (!summaries[direction].includes(cell)) summaries[direction].push(cell);
+    }
   }
   const transactions: LedgerTransaction[] = [];
   const cashRows: CashRow[] = [];

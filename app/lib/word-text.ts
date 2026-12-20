@@ -33,12 +33,14 @@ export function indexWordText(xml: string | Document) {
   const document = typeof xml === "string" ? new DOMParser().parseFromString(xml, "application/xml") : xml;
   if (document.getElementsByTagName("parsererror").length) throw new Error("This Word document contains unreadable XML.");
 
-  const paragraphs: { start: number; end: number; nodes: Element[]; starts: number[] }[] = [];
+  const paragraphs: { start: number; end: number; nodes: Element[]; starts: number[]; owner: Element; breakBefore?: Element; page: number }[] = [];
   let text = "";
   // Group text runs by their own paragraph. A paragraph can contain a drawing
   // with independent nested paragraphs, which must not be indexed a second time.
   let paragraph: Element | null = null;
   let separator = "\n";
+  let breakBefore: Element | undefined;
+  let page = 1;
   for (const node of Array.from(document.getElementsByTagNameNS(wordNamespace, "*"))) {
     const isBreak = ["tab", "br", "cr"].includes(node.localName) && (node.parentNode as Element | null)?.localName === "r";
     if (!isBreak && node.localName !== "t") continue;
@@ -47,13 +49,16 @@ export function indexWordText(xml: string | Document) {
     if (!owner) continue;
     if (isBreak) {
       if (owner === paragraph) separator = node.localName === "tab" ? "\t" : "\n";
+      if (node.localName === "br" && node.getAttributeNS(wordNamespace, "type") === "page") page++;
+      breakBefore = node;
       paragraph = null;
       continue;
     }
     if (owner !== paragraph) {
       if (paragraphs.length) text += separator;
       separator = "\n";
-      paragraphs.push({ start: text.length, end: text.length, nodes: [], starts: [] });
+      paragraphs.push({ start: text.length, end: text.length, nodes: [], starts: [], owner, breakBefore, page });
+      breakBefore = undefined;
       paragraph = owner;
     }
     const group = paragraphs[paragraphs.length - 1];

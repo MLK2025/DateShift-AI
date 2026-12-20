@@ -41,6 +41,12 @@ export function formatMoney(amount: bigint) {
   return amount < zero ? `(${value})` : value;
 }
 
+export function transactionSummaryDirection(label: string): "debit" | "credit" | null {
+  const match = /^(?:total\s+)?(debits?|credits?|withdrawals?|deposits?|dr|cr)\s*[.:：]?$/i.exec(label.trim());
+  if (!match) return null;
+  return /^(?:debit|withdrawal|dr)/i.test(match[1]) ? "debit" : "credit";
+}
+
 export function reconcileLedger(ledger: Ledger) {
   let balance = ledger.opening;
   let debit = zero;

@@ -185,9 +185,9 @@ export class PdfWordFonts {
   private measuring = new Map<EmbeddedFont, string>();
   private faces: FontFace[] = [];
 
-  async readSource(pdf: PDFDocumentProxy, signal?: AbortSignal) {
+  async readSource(pdf: PDFDocumentProxy, signal?: AbortSignal, loaded?: PDFDocument) {
     try {
-      const document = await PDFDocument.load(await pdf.getData(), { updateMetadata: false, throwOnInvalidObject: false });
+      const document = loaded ?? await PDFDocument.load(await pdf.getData(), { updateMetadata: false, throwOnInvalidObject: false });
       signal?.throwIfAborted();
       for (const [, object] of document.context.enumerateIndirectObjects()) {
         if (!(object instanceof PDFDict)) continue;
@@ -197,8 +197,9 @@ export class PdfWordFonts {
           const stream = descriptor.lookup(PDFName.of("FontFile2"));
           if (!name || this.source.has(name) || !(stream instanceof PDFRawStream) || stream.getContentsSize() > maxFontBytes) continue;
           const length = stream.dict.get(PDFName.of("Length1"))?.toString();
-          if (!length || !Number.isFinite(Number(length)) || Number(length) > maxFontBytes) continue;
-          const bytes = decodePDFRawStream(stream).decode();
+          if (length && (!Number.isFinite(Number(length)) || Number(length) > maxFontBytes)) continue;
+          // Some exporters omit the optional uncompressed size in practice.
+          const bytes = Uint8Array.from(decodePDFRawStream(stream).getBytes(maxFontBytes + 1));
           const font = bytes.length <= maxFontBytes ? readEmbeddedFont(bytes) : null;
           if (font) {
             this.source.set(name, font);
@@ -247,9 +248,10 @@ export class PdfWordFonts {
     return font;
   }
 
-  embedded(font: WordFont) {
+  embedded(font: WordFont, text?: string) {
     const use = this.used.get(wordFontKey(font));
-    return use && Array.from(use.candidates).find((candidate) => candidate.covers(use.codes));
+    const codes = text === undefined ? use?.codes : new Set(Array.from(text).filter((char) => !/[\p{Cf}\r\n]/u.test(char)).map((char) => char.codePointAt(0)!));
+    return use && codes && Array.from(use.candidates).find((candidate) => candidate.covers(codes));
   }
 
   *embeddingEntries() {

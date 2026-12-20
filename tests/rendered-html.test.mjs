@@ -10,8 +10,10 @@ test("prerenders the DateShift workspace and all tools", () => {
   assert.match(html, /<title>DateShift — Update dates and balance document figures<\/title>/);
   assert.match(html, /<main\b[^>]*\bclass="app-shell"/);
   assert.match(html, /Add your document/);
+  assert.match(html, /aria-label="Live document preview"/);
+  assert.match(html, /href="#live-document-preview"/);
   assert.match(html, /Private on-device mode/);
-  for (const tool of ["Update dates", "Balance figures", "Dates &amp; figures", "Transactions", "PDF to Word", "Mock transactions", "Edit statement"]) {
+  for (const tool of ["Update dates", "Balance figures", "Dates &amp; figures", "Transactions", "PDF to Word", "Mock transactions", "Edit statement", "Scan document", "Edit scanned text"]) {
     assert.ok(html.includes(`<b>${tool}</b>`), `The workspace shows the ${tool} tool`);
   }
   assert.doesNotMatch(html, /codex-preview|SkeletonPreview|Your site is taking shape/i);
@@ -33,4 +35,15 @@ test("serves the prerendered page with valid GitHub Pages asset URLs", async () 
     assert.ok(file.isFile() && file.size > 0, `Missing or empty Pages asset ${path}`);
   }
   assert.equal((await stat(new URL(".nojekyll", clientRoot))).isFile(), true);
+});
+
+test("ships OCR worker, engine, language data, and notices with the static build", async () => {
+  const root = new URL("ocr/v7/", clientRoot);
+  for (const name of ["worker.min.js", "tesseract-core-lstm.js", "tesseract-license.txt", "tesseract-core-license.txt"]) {
+    assert.ok((await stat(new URL(name, root))).size > 0, `Missing OCR asset ${name}`);
+  }
+  const wasm = await readFile(new URL("tesseract-core-lstm.wasm", root));
+  assert.deepEqual([...wasm.subarray(0, 4)], [0x00, 0x61, 0x73, 0x6d]);
+  const language = await readFile(new URL("eng.traineddata.gz", root));
+  assert.deepEqual([...language.subarray(0, 2)], [0x1f, 0x8b]);
 });

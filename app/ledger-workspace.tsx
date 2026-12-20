@@ -1,7 +1,8 @@
-import { useMemo, useState } from "react";
-import { DocxDocumentPreview } from "./docx-preview";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { ContinueWithPreview, DownloadPreview, LiveDocumentPreview, LivePreviewLayout, useLiveDocument, useReportWorkingPreview } from "./live-document-preview";
+import { documentKind, type ReportWorkingPreview, type SessionPreview } from "./lib/document-session";
 import type { DocumentChange } from "./lib/document-export";
-import { formatMoney, parseMoney, projectLedger, reconcileLedger, type Ledger, type LedgerMethod, type LedgerProjection } from "./lib/ledger";
+import { formatMoney, parseMoney, projectLedger, reconcileLedger, type Ledger, type LedgerMethod } from "./lib/ledger";
 
 const sampleLedger: Ledger = {
   currency: "GHS",
@@ -22,17 +23,21 @@ export type LedgerSource = {
   dateReview?: { changes: LedgerDate[]; summary: string };
 };
 
-export function LedgerWorkspace({ initialSource = null, onBackToSettings }: { initialSource?: LedgerSource | null; onBackToSettings?: () => void }) {
+export function LedgerWorkspace({ initialSource = null, initialFile = null, onFile, onContinue, onWorkingPreview, onBackToSettings }: {
+  initialSource?: LedgerSource | null; initialFile?: File | null; onFile?: (file: File) => void;
+  onContinue?: (preview: SessionPreview, fromActiveFile: boolean) => void; onBackToSettings?: () => void; onWorkingPreview?: ReportWorkingPreview;
+}) {
+  const loadId = useRef(0);
   const [source, setSource] = useState<LedgerSource | null>(initialSource);
   const [openingMode, setOpeningMode] = useState<"calculated" | "fixed">("calculated");
   const [opening, setOpening] = useState(() => initialSource ? formatMoney(initialSource.ledger.opening) : "");
   const [closing, setClosing] = useState(() => initialSource?.target ?? (initialSource ? formatMoney(reconcileLedger(initialSource.ledger).closing) : ""));
   const [method, setMethod] = useState<LedgerMethod>("spread");
   const [reading, setReading] = useState(false);
-  const [preparing, setPreparing] = useState<"preview" | "download" | null>(null);
   const [dateChanges, setDateChanges] = useState<LedgerDate[]>(initialSource?.dateReview?.changes ?? []);
-  const [prepared, setPrepared] = useState<{ file?: File; projection: LedgerProjection; dates: LedgerDate[]; blob: Blob } | null>(null);
+  const [sourcePreview, setSourcePreview] = useState<File | null>(initialSource?.file ?? null);
   const [error, setError] = useState("");
+  const [downloaded, setDownloaded] = useState(false);
   const ledger = source?.ledger;
   const reconciliation = useMemo(() => ledger ? reconcileLedger(ledger) : null, [ledger]);
   const target = parseMoney(closing, ledger?.currency);
@@ -46,7 +51,6 @@ export function LedgerWorkspace({ initialSource = null, onBackToSettings }: { in
       return { projection: null, projectionError: failure instanceof Error ? failure.message : "The balances could not be calculated." };
     }
   }, [ledger, canCalculate, target, specifiedOpening, method]);
-  const preparedFile = prepared && prepared.file === source?.file && prepared.projection === projection && prepared.dates === dateChanges ? prepared.blob : null;
   const dateReview = source?.dateReview;
   const selectedDates = dateChanges.filter((date) => date.selected).length;
 
@@ -57,57 +61,65 @@ export function LedgerWorkspace({ initialSource = null, onBackToSettings }: { in
     setError("");
   }
 
-  async function loadFile(file: File) {
+  async function loadFile(file: File, shared = false) {
+    const request = ++loadId.current;
     setSource(null);
     setError("");
-    if (!/\.docx$/i.test(file.name) || file.size > 25 * 1024 * 1024) {
+    if (documentKind(file.name) !== "docx" || (!shared && file.size > 25 * 1024 * 1024)) {
+      setSourcePreview(null);
       setError("Choose a Word .docx file up to 25 MB.");
       return;
     }
+    setSourcePreview(file);
     setReading(true);
     try {
       const { readLedger } = await import("./lib/ledger-docx");
-      loadSource(file.name, await readLedger(file), file);
+      const ledger = await readLedger(file);
+      if (request === loadId.current) loadSource(file.name, ledger, file);
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "The transaction table could not be read.");
+      if (request === loadId.current) setError(failure instanceof Error ? failure.message : "The transaction table could not be read.");
     } finally {
-      setReading(false);
+      if (request === loadId.current) setReading(false);
     }
   }
+  const openSharedLedger = useEffectEvent((file: File) => { void loadFile(file, true); });
+  useEffect(() => {
+    if (initialSource || !initialFile || documentKind(initialFile.name) !== "docx") return;
+    const timer = window.setTimeout(() => openSharedLedger(initialFile), 0);
+    return () => {
+      window.clearTimeout(timer);
+      // Invalidate any request still resolving after this tool is unmounted.
+      // eslint-disable-next-line react-hooks/exhaustive-deps -- The current request, not the starting request, must be invalidated.
+      loadId.current++;
+    };
+  }, [initialFile, initialSource]);
 
-  async function prepare(usage: "preview" | "download") {
-    if (!source || !ledger || !projection) return;
-    setPreparing(usage);
-    setError("");
-    try {
-      const { createLedgerReport, createUpdatedLedgerDocument } = await import("./lib/ledger-docx");
-      const blob = preparedFile ?? (source.file ? await createUpdatedLedgerDocument(source.file, projection, dateChanges) : await createLedgerReport(ledger, projection));
-      if (usage === "preview") {
-        setPrepared({ file: source.file, projection, dates: dateChanges, blob });
-        return;
-      }
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `${source.name.replace(/\.docx$/i, "")}-projection.docx`;
-      document.body.append(link);
-      link.click();
-      link.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "The updated Word file could not be created.");
-    } finally {
-      setPreparing(null);
-    }
-  }
-
-  const busy = reading || preparing !== null;
+  const prepare = useCallback(async (signal: AbortSignal) => {
+    if (!source || !ledger || !projection) throw new Error("Enter valid balances to preview the ledger.");
+    const { createLedgerReport, createUpdatedLedgerDocument } = await import("./lib/ledger-docx");
+    signal.throwIfAborted();
+    const blob = source.file ? await createUpdatedLedgerDocument(source.file, projection, dateChanges) : await createLedgerReport(ledger, projection);
+    return { blob, fileName: `${source.name.replace(/\.docx$/i, "")}-projection.docx` };
+  }, [source, ledger, projection, dateChanges]);
+  const live = useLiveDocument(source && projection ? prepare : null, source ?? sourcePreview);
+  const changed = Boolean(source && (downloaded || !source.file || selectedDates || closing !== formatMoney(reconciliation!.closing)
+    || openingMode === "fixed" || source.target));
+  useReportWorkingPreview(onWorkingPreview, changed, live.current,
+    projectionError || live.error || (changed && !canCalculate ? "Enter valid projected balances before switching tools." : ""), Boolean(source?.file));
+  const download = <DownloadPreview file={live.current} label={source?.file ? "Download updated Word file" : "Download sample projection"} onDownload={() => setDownloaded(true)} />;
+  const busy = reading;
   const currency = ledger?.currency;
   const reportedClosing = ledger?.reportedClosing;
   const displayedMoney = (value: bigint) => `${currency ? `${currency} ` : ""}${formatMoney(value)}`;
 
   return (
     <section className="ledger-workspace" aria-label="Transaction projection workspace">
+      <LivePreviewLayout preview={<LiveDocumentPreview {...live} retry={live.error ? live.retry : undefined}
+        original={sourcePreview && { blob: sourcePreview, fileName: sourcePreview.name }}
+        empty="Choose a Word ledger or try the sample ledger."
+        error={projectionError || live.error}
+        note={ledger && !canCalculate ? "Enter valid balances to refresh the preview." : "The preview and download use the same Word file."}
+        actions={<>{download}<ContinueWithPreview file={live.current} onContinue={onContinue && ((output) => onContinue(output, Boolean(source?.file)))} /></>} />}>
       <div className="ledger-settings">
         <article className="panel ledger-panel">
           {dateReview ? <>
@@ -131,9 +143,12 @@ export function LedgerWorkspace({ initialSource = null, onBackToSettings }: { in
           <input aria-label="Choose a Word ledger" type="file" accept=".docx" disabled={busy} onChange={(event) => {
             const file = event.currentTarget.files?.[0];
             event.currentTarget.value = "";
-            if (file) void loadFile(file);
+            if (!file) return;
+            if (documentKind(file.name) !== "docx" || file.size > 25 * 1024 * 1024) { setError("Choose a Word .docx file up to 25 MB."); return; }
+            if (onFile) onFile(file);
+            else void loadFile(file);
           }} />
-          <button className="secondary-button" disabled={busy} onClick={() => loadSource("Example ledger", sampleLedger)}>Use sample ledger</button>
+          <button className="secondary-button" disabled={busy} onClick={() => { setSourcePreview(null); loadSource("Example ledger", sampleLedger); }}>Use sample ledger</button>
           {reading && <p role="status">Reading the transaction table…</p>}
           </>}
           {source && <p role="status"><strong>{source.name}</strong> · {source.ledger.transactions.length} transactions{currency ? ` · ${currency}` : ""}</p>}
@@ -163,8 +178,7 @@ export function LedgerWorkspace({ initialSource = null, onBackToSettings }: { in
           <div className="ledger-result-heading">
             <div><h2>{dateReview ? "Dates and transaction balances" : "Transaction projection"}</h2><p>The first row shows the opening balance with zero debit and credit. Later rows account for cash movement and the final balance matches your closing target. Parentheses indicate a negative balance.</p>{source?.file && <p>{dateReview ? "The updated Word file includes the selected dates and projected balances." : "The download writes these figures into a copy of your uploaded Word document."}</p>}</div>
             <div className="ledger-file-actions">
-              {dateReview && <button className="secondary-button" disabled={busy || Boolean(preparedFile)} onClick={() => void prepare("preview")}>{preparing === "preview" ? "Preparing preview…" : preparedFile ? "Preview ready" : "Preview updated Word file"}</button>}
-              <button className="primary-button" disabled={busy} onClick={() => void prepare("download")}>{preparing === "download" ? "Preparing Word file…" : source?.file ? "Download updated Word file" : "Download sample projection"}</button>
+              {download}
             </div>
           </div>
           <dl className="ledger-totals">
@@ -173,12 +187,6 @@ export function LedgerWorkspace({ initialSource = null, onBackToSettings }: { in
             <div><dt>Total credits</dt><dd>{displayedMoney(projection.creditTotal)}</dd></div>
             <div><dt>Closing balance</dt><dd>{displayedMoney(projection.closing)}</dd></div>
           </dl>
-          {dateReview && preparedFile && <section className="document-preview-card" aria-label="Updated document preview">
-            <div className="document-preview-header">
-              <div><span className="preview-file-type">DOCX</span><div><strong>Updated Word preview</strong><small>Preview and download use the same prepared file.</small></div></div>
-            </div>
-            <div className="document-preview-body"><DocxDocumentPreview blob={preparedFile} /></div>
-          </section>}
           {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Allow keyboard users to scroll the transaction table. */}
           <div className="ledger-table-scroll" tabIndex={0} role="region" aria-label="Projected transactions">
             <table>
@@ -196,6 +204,7 @@ export function LedgerWorkspace({ initialSource = null, onBackToSettings }: { in
           </div>
         </article>
       )}
+      </LivePreviewLayout>
     </section>
   );
 }

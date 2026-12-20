@@ -33,6 +33,10 @@ const payrollDescriptions = [
 const payrollReferenceCodes = ["PAY", "WAGE", "SAL", "RUN", "HR", "CREDIT"];
 const sampleDayRanges = [[2, 5], [8, 13], [16, 20], [23, 26], [27, 28]];
 
+export function mockTransactionSerial(batch: number, index: number) {
+  return `${String(batch + 1).padStart(2, "0")}${String(index + 1).padStart(4, "0")}`;
+}
+
 export function seededInteger(seed: number) {
   let state = seed >>> 0;
   return (limit: number) => {
@@ -62,7 +66,7 @@ export function generateMockTransactions(pattern: MockPattern, placeholder: stri
         ...sample,
         date: `${period}-${String(day).padStart(2, "0")}`,
         description: `Mock ${company} · ${sample.description} · ${period}`,
-        reference: `MOCK-TXN-${batch}-${period}-${i + 1}-${100 + variation(900)}`,
+        reference: `MOCK-TXN-${mockTransactionSerial(batch, rows.length)}`,
         minorUnits: 125 + variation(64976),
       });
     }
@@ -71,7 +75,7 @@ export function generateMockTransactions(pattern: MockPattern, placeholder: stri
       rows.push({
         date: monthEnd.toISOString().slice(0, 10),
         description: `Mock ${company} · ${payrollDescriptions[style]} · ${period}`,
-        reference: `MOCK-${payrollReferenceCodes[style]}-${batch}-${period}-${100 + variation(900)}`,
+        reference: `MOCK-${payrollReferenceCodes[style]}-${mockTransactionSerial(batch, rows.length)}`,
         category: "Payroll",
         flow: "credit",
         minorUnits: payrollAmount,
