@@ -32,7 +32,7 @@ The template review also detects editable placeholders, including `{{account_hol
 
 ## Batch samples
 
-Open **Batch samples** to generate up to 50 independent synthetic test profiles. Enter one test label per line and a minimum closing balance, with an optional maximum. The generator assigns distinct opening and closing balances, debit and credit totals, fictional identifiers, and reporting times. Each sample reconciles in integer minor units and has a visible **SAMPLE - SYNTHETIC TEST DATA** heading and **SAMPLE** footer. Preview any profile and download the Word or PDF document individually, or download the batch as a ZIP archive. Batch samples use a standalone generic test layout.
+Open **Batch samples** to generate up to 50 independent synthetic test profiles. Enter one test label per line and a minimum closing balance, with an optional maximum. The generator assigns distinct opening and closing balances, debit and credit totals, fictional identifiers, and reporting times at or before 5:00 PM GMT. Each sample reconciles in integer minor units and has a visible **SAMPLE - SYNTHETIC TEST DATA** heading and **SAMPLE** footer. Preview any profile and download it as a Word, PDF, or scanned PDF document individually, or download the entire batch in the selected format as a ZIP archive. Batch samples use a standalone generic test layout.
 
 ## Edit an uploaded statement
 

@@ -4,14 +4,13 @@ import { useCallback, useMemo, useState } from "react";
 import { DownloadPreview, LiveDocumentPreview, LivePreviewLayout, useLiveDocument } from "./live-document-preview";
 import { exportBatchSample, generateBatchSamples, maxBatchProfiles, type BatchSamples } from "./lib/batch-samples";
 import { formatMoney } from "./lib/ledger";
-
-type Format = "docx" | "pdf";
+import { statementSaveFormats, type StatementSaveFormat } from "./lib/statement-save-format";
 
 export function BatchSamplesWorkspace() {
   const [labels, setLabels] = useState("");
   const [minimum, setMinimum] = useState("10000.00");
   const [maximum, setMaximum] = useState("");
-  const [format, setFormat] = useState<Format>("docx");
+  const [format, setFormat] = useState<StatementSaveFormat>("docx");
   const [batch, setBatch] = useState<BatchSamples | null>(null);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [error, setError] = useState("");
@@ -19,10 +18,10 @@ export function BatchSamplesWorkspace() {
   const [exportProgress, setExportProgress] = useState("");
   const selected = batch?.items[selectedIndex] ?? null;
   const previewScope = useMemo(() => ({ selected, format }), [selected, format]);
-  const prepare = useCallback(async (signal: AbortSignal) => {
+  const prepare = useCallback(async (signal: AbortSignal, progress: (message: string) => void) => {
     if (!selected) throw new Error("Generate a test batch first.");
     signal.throwIfAborted();
-    return exportBatchSample(selected, format);
+    return exportBatchSample(selected, format, (completed, total) => progress(`Scanning page ${completed} of ${total}…`), signal);
   }, [selected, format]);
   const live = useLiveDocument(selected ? prepare : null, previewScope);
 
@@ -50,7 +49,7 @@ export function BatchSamplesWorkspace() {
       const zip = new JSZip();
       for (const [index, item] of batch.items.entries()) {
         setExportProgress(`Preparing ${index + 1} of ${batch.items.length} test documents…`);
-        const output = await exportBatchSample(item, format);
+        const output = await exportBatchSample(item, format, (completed, total) => setExportProgress(`Preparing document ${index + 1} of ${batch.items.length} · page ${completed} of ${total}…`));
         zip.file(output.fileName, await output.blob.arrayBuffer());
       }
       setExportProgress("Packaging test documents…");
@@ -58,7 +57,7 @@ export function BatchSamplesWorkspace() {
       const url = URL.createObjectURL(archive);
       const link = document.createElement("a");
       link.href = url;
-      link.download = `DateShift-TEST-${batch.id}-SAMPLE.zip`;
+      link.download = `DateShift-TEST-${batch.id}-${format}-SAMPLE.zip`;
       link.click();
       window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
       setExportProgress(`${batch.items.length} sample documents downloaded.`);
@@ -94,8 +93,8 @@ export function BatchSamplesWorkspace() {
         <div className="mock-table-heading"><div><h2>Batch results</h2>
           <p>{batch.items.length} test profiles · Closing balances GHS {formatMoney(batch.minimum)} to {formatMoney(batch.maximum)}</p></div></div>
         <div className="batch-export-controls">
-          <label className="mock-field"><span>Save each document as</span><select value={format} disabled={exporting} onChange={(event) => setFormat(event.currentTarget.value as Format)}>
-            <option value="docx">Word (.docx)</option><option value="pdf">PDF (.pdf)</option>
+          <label className="mock-field"><span>Save each document as</span><select value={format} disabled={exporting} onChange={(event) => setFormat(event.currentTarget.value as StatementSaveFormat)}>
+            {Object.entries(statementSaveFormats).map(([value, info]) => <option key={value} value={value}>{info.option}</option>)}
           </select></label>
           <button type="button" className="primary-button" disabled={exporting} onClick={() => void downloadBatch()}>{exporting ? "Preparing ZIP…" : "Download all samples (.zip)"}</button>
         </div>
@@ -111,7 +110,7 @@ export function BatchSamplesWorkspace() {
             </tr>)}</tbody>
           </table>
         </div>
-        <p className="muted">Select a test profile to preview its sample document.</p>
+        <p className="muted">Select a test profile to preview its sample document. Reporting times are capped at 5:00 PM GMT.</p>
       </article>}
     </LivePreviewLayout>
   </section>;

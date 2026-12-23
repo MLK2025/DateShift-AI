@@ -56,6 +56,24 @@ test("batch ranges validate and an omitted maximum supplies a bounded unique ran
   assert.match(batchSampleFileName(batch.items[0], "docx"), /^TEST-TEST123456-001-Demo-A-SAMPLE\.docx$/);
 });
 
+test("reporting timestamps stay unique on the same day and never pass 17:00 GMT", () => {
+  const labels = Array.from({ length: 50 }, (_, index) => `Demo ${index + 1}`).join("\n");
+  for (const clock of ["00:00:00", "12:30:15", "16:59:45", "17:00:00", "23:59:59"]) {
+    const batch = generateBatchSamples({
+      ...input, labels, maximum: "110.00", now: new Date(`2026-03-01T${clock}Z`),
+    });
+    const timestamps = batch.items.map(({ snapshot }) => snapshot.reporting);
+    assert.equal(new Set(timestamps.map(({ time }) => time)).size, 50);
+    assert.ok(timestamps.every(({ date, time, timezone }) => date === "2026-03-01" && time <= "17:00:00" && timezone === "GMT"));
+    if (clock >= "16:59:45") assert.equal(timestamps.at(-1)?.time, "17:00:00");
+  }
+});
+
+test("scanned batch files use PDF extensions and retain their visible sample designation", () => {
+  const item = generateBatchSamples(input).items[0];
+  assert.match(batchSampleFileName(item, "scanned-pdf"), /^TEST-TEST123456-001-Demo-A-scanned-SAMPLE\.pdf$/);
+});
+
 test("batch exports visibly identify test data and include the fictional fields and exact totals", async () => {
   const item = generateBatchSamples(input).items[0];
   const { snapshot } = item;

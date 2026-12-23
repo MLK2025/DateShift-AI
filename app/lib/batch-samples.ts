@@ -1,5 +1,7 @@
 import { formatMoney, parseMoney } from "./ledger";
 import { initialProfile, initialStatementSettings, prepareSampleStatement, type StatementRow, type StatementSnapshot } from "./sample-statement";
+import { saveStatementAs, type StatementSaveFormat } from "./statement-save-format";
+import type { PageProgress } from "./scanned-pdf";
 
 const zero = BigInt(0);
 const one = BigInt(1);
@@ -77,6 +79,10 @@ export function generateBatchSamples(input: BatchInput): BatchSamples {
   const priorMonth = new Date(Date.UTC(input.now.getUTCFullYear(), input.now.getUTCMonth() - 1, 1));
   const periodStart = priorMonth.toISOString().slice(0, 10);
   const periodEnd = new Date(Date.UTC(priorMonth.getUTCFullYear(), priorMonth.getUTCMonth() + 1, 0)).toISOString().slice(0, 10);
+  const reportingDay = input.now.toISOString().slice(0, 10);
+  // Leave enough seconds for every test profile before the 17:00 GMT cutoff.
+  const latestStart = new Date(`${reportingDay}T17:00:00Z`).getTime() - (labels.length - 1) * 1000;
+  const reportingStart = Math.min(input.now.getTime(), latestStart);
 
   const items = labels.map((label, index): BatchSample => {
     const rank = BigInt(ranks[index]);
@@ -101,7 +107,7 @@ export function generateBatchSamples(input: BatchInput): BatchSamples {
         time: "", flow, payroll: false, amount, locked: true,
       };
     });
-    const reporting = new Date(input.now.getTime() + index * 1000).toISOString();
+    const reporting = new Date(reportingStart + index * 1000).toISOString();
     const snapshot = prepareSampleStatement({
       rows, opening, edits: {}, settings: initialStatementSettings,
       profile: {
@@ -117,14 +123,19 @@ export function generateBatchSamples(input: BatchInput): BatchSamples {
   return { id: input.id, minimum, maximum, items };
 }
 
-export function batchSampleFileName(item: BatchSample, format: "pdf" | "docx") {
+export function batchSampleFileName(item: BatchSample, format: StatementSaveFormat) {
   const label = item.label.normalize("NFKD").replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 48);
-  return [`TEST-${item.id}`, label, "SAMPLE"].filter(Boolean).join("-") + `.${format}`;
+  const extension = format === "docx" ? "docx" : "pdf";
+  return [`TEST-${item.id}`, label, format === "scanned-pdf" ? "scanned" : "", "SAMPLE"].filter(Boolean).join("-") + `.${extension}`;
 }
 
-export async function exportBatchSample(item: BatchSample, format: "pdf" | "docx") {
-  const exporter = format === "docx"
+export async function exportBatchSample(item: BatchSample, format: StatementSaveFormat, progress?: PageProgress, signal?: AbortSignal) {
+  if (!item.snapshot.syntheticTest) throw new Error("Batch export requires a synthetic test profile.");
+  signal?.throwIfAborted();
+  const source = format === "docx" ? "docx" : "pdf";
+  const native = source === "docx"
     ? await import("./sample-statement-word").then((module) => module.createSampleStatementWord(item.snapshot))
     : await import("./sample-statement-pdf").then((module) => module.createSampleStatementPdf(item.snapshot));
-  return { ...exporter, fileName: batchSampleFileName(item, format) };
+  const output = await saveStatementAs(native, source, format, progress, signal);
+  return { ...output, fileName: batchSampleFileName(item, format) };
 }
