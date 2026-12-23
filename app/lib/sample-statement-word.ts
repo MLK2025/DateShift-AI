@@ -198,7 +198,7 @@ function standaloneWord(snapshot: StatementSnapshot) {
     row.debit === zero ? "" : formatMoney(row.debit), row.credit === zero ? "" : formatMoney(row.credit), formatMoney(row.balance),
   ])).join("");
   const grid = widths.map((width) => `<w:gridCol w:w="${width}"/>`).join("");
-  const xml = `<w:document xmlns:w="${word}"><w:body>${paragraph("Sample account statement", true, 32)}${summary(statementHeader(snapshot))}
+  const xml = `<w:document xmlns:w="${word}"><w:body>${paragraph(snapshot.syntheticTest ? "SAMPLE - SYNTHETIC TEST DATA" : "Sample account statement", true, 32)}${summary(statementHeader(snapshot))}
     ${summary(statementTotals(snapshot))}<w:tbl><w:tblPr><w:tblW w:w="9600" w:type="dxa"/><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>${grid}</w:tblGrid>
     ${tableRow(["Date and time", "Description and reference", "Debit", "Credit", "Balance"], true)}${rows}</w:tbl>
     <w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="900" w:bottom="900" w:left="1000" w:right="1000" w:footer="475"/></w:sectPr></w:body></w:document>`;

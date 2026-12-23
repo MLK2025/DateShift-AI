@@ -30,6 +30,10 @@ When you upload a Word template in **Mock transactions**, use **Review detected 
 
 The template review also detects editable placeholders, including `{{account_holder}}`, `{{account_number}}`, `{{bank_name}}`, `{{branch}}`, `{{address}}`, `{{currency}}`, `{{currency_symbol}}`, `{{statement_period}}`, and `{{reporting_time}}`. Transaction and balance calculations continue independently of field approval.
 
+## Batch samples
+
+Open **Batch samples** to generate up to 50 independent synthetic test profiles. Enter one test label per line and a minimum closing balance, with an optional maximum. The generator assigns distinct opening and closing balances, debit and credit totals, fictional identifiers, and reporting times. Each sample reconciles in integer minor units and has a visible **SAMPLE - SYNTHETIC TEST DATA** heading and **SAMPLE** footer. Preview any profile and download the Word or PDF document individually, or download the batch as a ZIP archive. Batch samples use a standalone generic test layout.
+
 ## Edit an uploaded statement
 
 Choose **Edit statement** for a DOCX or PDF, including scanned statements. OCR runs in the browser on pages with little or no selectable text. If a scan has a faulty text layer, select **Use OCR on every PDF page on next upload** and upload it again. The field review groups repeated values and supports inline, split-cell, and multi-line headers modeled on CalBank, OmniBSIC, GCB, and Stanbic statements. Customer and branch addresses are separate fields. Open each group to edit and approve individual occurrences or set a replacement for the whole group. Use **Manual Find & Replace** when a label is not recognized; matches are reviewed before any edit. Repeated Word headers and footers are edited in their shared document parts; their physical page counts can change with Word pagination. PDF match locations list the actual pages.

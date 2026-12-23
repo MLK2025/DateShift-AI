@@ -13,7 +13,8 @@ const mark = rgb(.61, .24, .12);
 
 export async function createSampleStatementPdf(snapshot: StatementSnapshot) {
   const pdf = await PDFDocument.create();
-  pdf.setTitle("Sample account statement");
+  const title = snapshot.syntheticTest ? "SAMPLE - SYNTHETIC TEST DATA" : "Sample account statement";
+  pdf.setTitle(title);
   const regular = await pdf.embedFont(StandardFonts.Helvetica);
   const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
   const positions = [margin, margin + 86, margin + 275, margin + 355, margin + 435, pageWidth - margin];
@@ -75,7 +76,7 @@ export async function createSampleStatementPdf(snapshot: StatementSnapshot) {
     page = pdf.addPage([pageWidth, pageHeight]);
     pageNumber++;
     y = pageHeight - 52;
-    await draw("Sample account statement", margin, y, 19, bold);
+    await draw(title, margin, y, 19, bold, snapshot.syntheticTest ? mark : ink);
     y -= 26;
     await draw("SAMPLE", pageWidth - margin - 48, 25, 12, bold, mark);
     await draw(String(pageNumber), margin, 25, 9);

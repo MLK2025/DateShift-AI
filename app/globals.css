@@ -566,3 +566,13 @@ input[type=range] { width: 100%; margin: 17px 0 4px; accent-color: var(--blue); 
 @container (max-width: 570px) {
   .statement-field-match { grid-template-columns: 1fr; gap: 5px; }
 }
+
+
+.batch-sample-controls { display: grid; gap: 14px; }
+.batch-sample-controls textarea { width: 100%; min-height: 132px; resize: vertical; padding: 12px; border: 1px solid #ccd3e3; border-radius: 9px; background: #fbfcff; color: var(--ink); font: inherit; }
+.batch-sample-controls textarea:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+.batch-balance-fields, .batch-export-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: 12px; }
+.batch-export-controls { margin-bottom: 16px; }
+.batch-selected { background: var(--blue-soft); }
+.batch-selected button { border-color: var(--blue); }
+@media (max-width: 560px) { .batch-balance-fields, .batch-export-controls { grid-template-columns: minmax(0, 1fr); } }

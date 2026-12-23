@@ -13,7 +13,7 @@ test("prerenders the DateShift workspace and all tools", () => {
   assert.match(html, /aria-label="Live document preview"/);
   assert.match(html, /href="#live-document-preview"/);
   assert.match(html, /Private on-device mode/);
-  for (const tool of ["Update dates", "Balance figures", "Dates &amp; figures", "Transactions", "PDF to Word", "Mock transactions", "Edit statement", "Scan document", "Edit scanned text"]) {
+  for (const tool of ["Update dates", "Balance figures", "Dates &amp; figures", "Transactions", "PDF to Word", "Mock transactions", "Edit statement", "Scan document", "Edit scanned text", "Batch samples"]) {
     assert.ok(html.includes(`<b>${tool}</b>`), `The workspace shows the ${tool} tool`);
   }
   assert.doesNotMatch(html, /codex-preview|SkeletonPreview|Your site is taking shape/i);

@@ -9,6 +9,7 @@ import { ContinueWithPreview, LiveDocumentPreview, LivePreviewLayout, useLiveDoc
 import { carryPreparedDocument, documentKind, newDocumentSession, workingPreview, type DocumentSession, type ReportWorkingPreview, type SessionPreview, type WorkingPreview } from "./lib/document-session";
 import { PdfWordWorkspace } from "./pdf-word-workspace";
 import { MockTransactionsWorkspace } from "./mock-transactions-workspace";
+import { BatchSamplesWorkspace } from "./batch-samples-workspace";
 import { ScanWorkspace } from "./scan-workspace";
 import { ScannedTextWorkspace } from "./scanned-text-workspace";
 
@@ -17,7 +18,7 @@ export { findDates, interpretInstruction, shiftDateLabel } from "./lib/date-shif
 
 export const dynamic = "force-static";
 
-type TaskMode = "dates" | "figures" | "both" | "ledger" | "convert" | "mock" | "statement" | "scan" | "scan-text";
+type TaskMode = "dates" | "figures" | "both" | "ledger" | "convert" | "mock" | "statement" | "scan" | "scan-text" | "batch-samples";
 type View = "upload" | "processing" | "review" | "complete";
 function isFigureChange(change: DateMatch | FigureChange): change is FigureChange {
   return "amountMinor" in change && typeof change.amountMinor === "bigint";
@@ -398,6 +399,7 @@ export default function Home() {
       <button aria-pressed={task === "statement"} className={task === "statement" ? "active" : ""} onClick={() => switchTask("statement")}><span aria-hidden="true">▤</span><b>Edit statement</b><small>Review account fields</small></button>
       <button aria-pressed={task === "scan"} className={task === "scan" ? "active" : ""} onClick={() => switchTask("scan")}><span aria-hidden="true">▧</span><b>Scan document</b><small>Save as image-only PDF</small></button>
       <button aria-pressed={task === "scan-text"} className={task === "scan-text" ? "active" : ""} onClick={() => switchTask("scan-text")}><span aria-hidden="true">T</span><b>Edit scanned text</b><small>OCR and font matching</small></button>
+      <button aria-pressed={task === "batch-samples"} className={task === "batch-samples" ? "active" : ""} onClick={() => switchTask("batch-samples")}><span aria-hidden="true">▥</span><b>Batch samples</b><small>Generate a test set</small></button>
     </div>
     {pendingTask && <div className="notice" role={activePreview.status === "error" ? "alert" : "status"}>
       {activePreview.status === "error"
@@ -437,15 +439,15 @@ export default function Home() {
           <section className="hero" id="workspace">
             <div>
               <span className="eyebrow">PRIVATE DOCUMENT EDITOR</span>
-              <h1>{task === "scan-text" ? "Edit text inside scanned files" : task === "scan" ? "Save as a scanned PDF" : task === "statement" ? "Edit an uploaded statement" : task === "mock" ? "Mock transaction generator" : task === "convert" ? "Convert PDF to Word" : task === "both" ? "Update dates and figures" : task === "ledger" ? "Transaction balances" : task === "dates" ? <>Move every date.<br /><span>Keep the document.</span></> : <>Balance every figure.<br /><span>Reach the exact total.</span></>}</h1>
-              <p>{task === "scan-text" ? "Recognize printed words in Word and PDF documents using OCR. Edit text in its original position with a matching font style and review the PDF before downloading." : task === "scan" ? "Turn each page of a Word or PDF file into an image. Preview the scanned PDF before downloading it. Text selection and search require OCR." : task === "statement" ? "Review account fields, adjust dates and transaction balances, and export a SAMPLE copy of a Word or PDF statement." : task === "mock" ? "Build a sample statement with exact payroll, transaction balances, and a reusable account profile. Preview it before exporting to Word or PDF." : task === "convert" ? "Create a Word document from a PDF, then preview it before downloading." : task === "both" ? "Shift dates and recalculate financial figures in a single Word or text-based PDF document." : task === "ledger" ? "Reconcile a Word transaction table, then model how an opening balance, debits, and credits reach your target closing balance." : task === "dates" ? "Upload a Word or PDF document. DateShift updates approved dates inside a new copy while retaining the original document’s remaining content and layout." : "Find financial figures, calculate an exact target total without rounding drift, and write the approved amounts into a new Word or PDF copy."}</p>
+              <h1>{task === "batch-samples" ? "Generate a batch of test statements" : task === "scan-text" ? "Edit text inside scanned files" : task === "scan" ? "Save as a scanned PDF" : task === "statement" ? "Edit an uploaded statement" : task === "mock" ? "Mock transaction generator" : task === "convert" ? "Convert PDF to Word" : task === "both" ? "Update dates and figures" : task === "ledger" ? "Transaction balances" : task === "dates" ? <>Move every date.<br /><span>Keep the document.</span></> : <>Balance every figure.<br /><span>Reach the exact total.</span></>}</h1>
+              <p>{task === "batch-samples" ? "Create clearly marked synthetic test statements with unique sample profile details, distinct reconciled balances, and Word or PDF export." : task === "scan-text" ? "Recognize printed words in Word and PDF documents using OCR. Edit text in its original position with a matching font style and review the PDF before downloading." : task === "scan" ? "Turn each page of a Word or PDF file into an image. Preview the scanned PDF before downloading it. Text selection and search require OCR." : task === "statement" ? "Review account fields, adjust dates and transaction balances, and export a SAMPLE copy of a Word or PDF statement." : task === "mock" ? "Build a sample statement with exact payroll, transaction balances, and a reusable account profile. Preview it before exporting to Word or PDF." : task === "convert" ? "Create a Word document from a PDF, then preview it before downloading." : task === "both" ? "Shift dates and recalculate financial figures in a single Word or text-based PDF document." : task === "ledger" ? "Reconcile a Word transaction table, then model how an opening balance, debits, and credits reach your target closing balance." : task === "dates" ? "Upload a Word or PDF document. DateShift updates approved dates inside a new copy while retaining the original document’s remaining content and layout." : "Find financial figures, calculate an exact target total without rounding drift, and write the approved amounts into a new Word or PDF copy."}</p>
               {chooseTask()}
             </div>
             <div className="trust-card" id="privacy"><span className="shield" aria-hidden="true">✓</span><div><strong>Private on-device mode</strong><small>Your document stays in this browser and is never uploaded to our server.</small></div></div>
           </section>
 
-          {sharedDocument}
-          {task === "mock" || task === "statement" ? <MockTransactionsWorkspace key={`${task}-${fileRevision}`} uploadedMode={task === "statement"}
+          {task !== "batch-samples" && sharedDocument}
+          {task === "batch-samples" ? <BatchSamplesWorkspace /> : task === "mock" || task === "statement" ? <MockTransactionsWorkspace key={`${task}-${fileRevision}`} uploadedMode={task === "statement"}
             batch={sampleBatch} onRegenerate={advanceSampleBatch} preserveInput={Boolean(session && session.working !== session.original)} {...uploadProps} />
             : task === "convert" ? <PdfWordWorkspace key={fileRevision} {...uploadProps} />
             : task === "scan" ? <ScanWorkspace key={fileRevision} {...uploadProps} />

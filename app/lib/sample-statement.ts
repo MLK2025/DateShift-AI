@@ -68,6 +68,7 @@ export function sampleTransactionRow(row: MockTransaction): StatementRow {
 }
 
 export type StatementSnapshot = {
+  syntheticTest?: boolean;
   profile: StatementProfile;
   reporting: ReportingTime;
   rows: (StatementRow & { debit: bigint; credit: bigint; balance: bigint })[];
@@ -322,7 +323,7 @@ export function statementHeader(snapshot: StatementSnapshot) {
   const meta = statementMetadata(snapshot);
   return [
     ["Account holder", meta.account_holder], ["Address", meta.address], ["Bank name", meta.bank_name], ["Branch", meta.branch],
-    ["Account number", meta.account_number], ["Account type", meta.account_type], ["Currency", [meta.currency, meta.currency_symbol].filter(Boolean).join(" ")],
+    ["Account number", meta.account_number], ...(snapshot.syntheticTest ? [["Customer number", snapshot.profile.customerNumber], ["Phone", snapshot.profile.phone]] : []), ["Account type", meta.account_type], ["Currency", [meta.currency, meta.currency_symbol].filter(Boolean).join(" ")],
     ["Statement period", meta.statement_period], ["Reporting time", meta.reporting_time],
   ].filter(([, value]) => value);
 }
